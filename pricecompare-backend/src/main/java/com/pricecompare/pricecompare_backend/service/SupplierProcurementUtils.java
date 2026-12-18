@@ -8,12 +8,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Classifies B2B/wholesale supplier listings and extracts Minimum Order Quantity (MOQ)
- * hints from vendor metadata, titles, and scraped HTML notes.
- */
 public final class SupplierProcurementUtils {
-
     private static final Set<String> SUPPLIER_KEYWORDS = Set.of(
             "indiamart", "tradeindia", "exportersindia", "moglix",
             "industrybuying", "l&t-sufin", "lntsufin", "tolexo",
@@ -48,12 +43,10 @@ public final class SupplierProcurementUtils {
             Pattern.CASE_INSENSITIVE
     );
 
-    private static final Pattern GARBAGE_STOCK_NOTE_PATTERN = Pattern.compile(
-            "^(?:mOQ\\d+|.*\\b[a-z]{1,2}[A-Z]{2,}\\d+\\b.*)$"
-    );
+    private static final Pattern GARBAGE_STOCK_NOTE_PATTERN = Pattern.compile("^(?:mOQ\\d+|.*\\b[a-z]{1,2}[A-Z]{2,}\\d+\\b.*)$");
 
     private static final List<Pattern> MOQ_PATTERNS = List.of(
-            Pattern.compile("\\b(?:moq|min\\.?\\s*order(?:\\s*(?:qty|quantity))?)(?:\\s*[:=\\-]\\s*|\\s+)([1-9]\\d{0,4})\\b", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("\\b(?:moq|(?:min\\.?|minimum)\\s*order(?:\\s*(?:qty|quantity))?)(?:\\s*[:=\\-]\\s*|\\s+)([1-9]\\d{0,4})\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile("\\bminimum\\s+([1-9]\\d{0,4})\\s+(?:pcs?|pieces?|units?|sets?|boxes?|cartons?|packs?|nos?)\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile("\\b([1-9]\\d{0,4})\\s+(?:pcs?|pieces?|units?|sets?|boxes?|cartons?)\\s+min(?:\\.|imum)?\\b", Pattern.CASE_INSENSITIVE)
     );
@@ -102,18 +95,20 @@ public final class SupplierProcurementUtils {
         if (rawNote == null || rawNote.isBlank()) {
             return null;
         }
+
         String trimmed = rawNote.trim();
         if (GARBAGE_STOCK_NOTE_PATTERN.matcher(trimmed).matches()) {
             return null;
         }
+
         if (trimmed.matches("(?i)^[a-z]+\\s*\\d+$")) {
             return null;
         }
+
         return trimmed;
     }
 
-    public static Integer extractMinimumOrderQty(
-            String stockNote,
+    public static Integer extractMinimumOrderQty(String stockNote,
             String title,
             String description
     ) {

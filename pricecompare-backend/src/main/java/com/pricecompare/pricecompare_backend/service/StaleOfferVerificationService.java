@@ -23,13 +23,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Periodically rechecks stale persisted offers against their direct vendor URLs
- * to keep stock availability, explicit stock counts, prices, and lastVerifiedAt current.
- */
 @Service
 public class StaleOfferVerificationService {
-
     private static final Logger log = LoggerFactory.getLogger(StaleOfferVerificationService.class);
     private static final Duration BATCH_TIMEOUT = Duration.ofSeconds(20);
 
@@ -59,10 +54,7 @@ public class StaleOfferVerificationService {
         this.batchSize = Math.max(1, Math.min(50, batchSize));
     }
 
-    @Scheduled(
-            fixedDelayString = "${pricecompare.verification.stale-recheck.fixed-delay-ms:900000}",
-            initialDelay = 60000
-    )
+    @Scheduled(fixedDelayString = "${pricecompare.verification.stale-recheck.fixed-delay-ms:900000}", initialDelay = 60000)
     public void recheckStaleOffers() {
         if (!enabled) {
             return;
@@ -70,10 +62,7 @@ public class StaleOfferVerificationService {
 
         Instant cutoff = Instant.now().minus(Duration.ofHours(staleAfterHours));
         List<ProductOffer> staleOffers = offerRepository
-                .findByLastVerifiedAtIsNullOrLastVerifiedAtBeforeOrderByLastVerifiedAtAsc(
-                        cutoff,
-                        PageRequest.of(0, batchSize)
-                );
+                .findByLastVerifiedAtIsNullOrLastVerifiedAtBeforeOrderByLastVerifiedAtAsc(cutoff, PageRequest.of(0, batchSize));
 
         List<ProductOffer> eligible = staleOffers.stream()
                 .filter(offer -> ProviderUrlUtils.isDirectVendorUrl(offer.getProductUrl()))
@@ -119,16 +108,18 @@ public class StaleOfferVerificationService {
             boolean priceChanged = false;
 
             if (snapshot.price() != null && snapshot.price().signum() > 0) {
-                priceChanged = offer.getPrice() == null
-                        || offer.getPrice().compareTo(snapshot.price()) != 0;
+                priceChanged = offer.getPrice() == null || offer.getPrice().compareTo(snapshot.price()) != 0;
                 offer.setPrice(snapshot.price());
             }
+
             if (snapshot.mrp() != null && snapshot.mrp().signum() > 0) {
                 offer.setMrp(snapshot.mrp());
             }
+
             if (snapshot.availability() != null && snapshot.availability() != OfferAvailability.UNKNOWN) {
                 offer.setAvailability(snapshot.availability());
             }
+
             if (snapshot.stockNote() != null && !snapshot.stockNote().isBlank()) {
                 String trimmed = snapshot.stockNote().trim();
                 offer.setStockNote(trimmed.length() <= 120 ? trimmed : trimmed.substring(0, 120));
@@ -144,7 +135,6 @@ public class StaleOfferVerificationService {
                 priceSnapshot.setCurrency(saved.getCurrency());
                 snapshotRepository.save(priceSnapshot);
             }
-
             return true;
         }));
     }

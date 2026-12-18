@@ -11,7 +11,6 @@ import java.util.List;
 
 @Configuration
 public class DataInitializer {
-
     @Bean
     CommandLineRunner initializeRetailers(RetailerRepository retailerRepository) {
         return args -> {
@@ -37,7 +36,14 @@ public class DataInitializer {
                     new String[]{"ShakeDeal", "shakedeal.com"},
                     new String[]{"Udaan", "udaan.com"},
                     new String[]{"Power2SME", "power2sme.com"},
-                    new String[]{"GeM Portal", "gem.gov.in"}
+                    new String[]{"GeM Portal", "gem.gov.in"},
+                    new String[]{"Vijay Sales", "vijaysales.com"},
+                    new String[]{"BigBasket", "bigbasket.com"},
+                    new String[]{"AJIO", "ajio.com"},
+                    new String[]{"Swiggy Instamart", "swiggy.com"},
+                    new String[]{"Blinkit", "blinkit.com"},
+                    new String[]{"Zepto", "zeptonow.com"},
+                    new String[]{"Apple India", "apple.com"}
             );
 
             for (String[] data : retailers) {

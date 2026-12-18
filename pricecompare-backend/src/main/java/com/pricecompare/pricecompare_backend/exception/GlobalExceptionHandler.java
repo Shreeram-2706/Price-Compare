@@ -18,7 +18,6 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
-
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiErrorResponse> handleValidation(MethodArgumentNotValidException exception, HttpServletRequest request) {
@@ -26,9 +25,7 @@ public class GlobalExceptionHandler {
 
         exception.getBindingResult()
                 .getFieldErrors()
-                .forEach(error ->
-                        errors.put(error.getField(), error.getDefaultMessage())
-                );
+                .forEach(error -> errors.put(error.getField(), error.getDefaultMessage()));
 
         ApiErrorResponse response = new ApiErrorResponse(
                 Instant.now(),
@@ -38,15 +35,11 @@ public class GlobalExceptionHandler {
                 request.getRequestURI(),
                 errors
         );
-
         return ResponseEntity.badRequest().body(response);
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ApiErrorResponse> handleGeneral(
-            Exception exception,
-            HttpServletRequest request) {
-
+    public ResponseEntity<ApiErrorResponse> handleGeneral(Exception exception, HttpServletRequest request) {
         log.error("Unhandled error on {} {}: {}",
                 request.getMethod(),
                 request.getRequestURI(),

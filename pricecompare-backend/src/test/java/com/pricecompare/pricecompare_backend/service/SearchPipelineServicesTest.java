@@ -1,14 +1,18 @@
 package com.pricecompare.pricecompare_backend.service;
 
+import com.pricecompare.pricecompare_backend.adapters.VendorSourceAdapter;
+import com.pricecompare.pricecompare_backend.discovery.DiscoveryOrchestrator;
+import com.pricecompare.pricecompare_backend.discovery.DiscoveryRequest;
+import com.pricecompare.pricecompare_backend.discovery.DiscoveryResult;
+import com.pricecompare.pricecompare_backend.discovery.VendorSourceRegistry;
 import com.pricecompare.pricecompare_backend.entity.Product;
 import com.pricecompare.pricecompare_backend.enums.OfferAvailability;
 import com.pricecompare.pricecompare_backend.integration.provider.ProviderProduct;
-import com.pricecompare.pricecompare_backend.integration.provider.ProviderSearchRequest;
 import com.pricecompare.pricecompare_backend.integration.provider.ProviderSearchResult;
 import com.pricecompare.pricecompare_backend.integration.provider.ProviderUrlUtils;
-import com.pricecompare.pricecompare_backend.integration.provider.ShoppingProvider;
 import com.pricecompare.pricecompare_backend.repository.ProductRepository;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.ObjectMapper;
 
@@ -38,7 +42,7 @@ class SearchPipelineServicesTest {
         );
 
         ProviderSearchResult input = new ProviderSearchResult(
-                "SERPAPI",
+                "DISCOVERY",
                 "Vivo T2x 5G Mobile Phone",
                 products,
                 Instant.now(),
@@ -58,7 +62,7 @@ class SearchPipelineServicesTest {
         SearchRelevanceService service = new SearchRelevanceService();
 
         ProviderSearchResult bottleResult = new ProviderSearchResult(
-                "SERPAPI",
+                "DISCOVERY",
                 "Milton Bottle",
                 List.of(
                         product("Milton Glass Water Bottle 1000 ml", "Amazon India"),
@@ -70,7 +74,7 @@ class SearchPipelineServicesTest {
         );
 
         ProviderSearchResult laptopResult = new ProviderSearchResult(
-                "SERPAPI",
+                "DISCOVERY",
                 "HP Laptop",
                 List.of(
                         product("HP 15s Laptop FHD Display 12hr Battery", "Croma"),
@@ -85,7 +89,7 @@ class SearchPipelineServicesTest {
         assertEquals(1, service.filterRelevantResults("HP Laptop", List.of(laptopResult)).get(0).products().size());
 
         ProviderSearchResult iphoneResult = new ProviderSearchResult(
-                "SERPAPI",
+                "DISCOVERY",
                 "Iphone 17 ProMax",
                 List.of(
                         product("Apple iPhone 17 Pro Max (256 GB) - Natural Titanium", "Flipkart"),
@@ -148,7 +152,7 @@ class SearchPipelineServicesTest {
         SearchRelevanceService service = new SearchRelevanceService();
 
         ProviderSearchResult dellResult = new ProviderSearchResult(
-                "SERPAPI",
+                "DISCOVERY",
                 "Dell Inspiration 15 1500 Laptop",
                 List.of(
                         product("Dell Inspiron 15 3520 Laptop, Intel Core i5-1235U, 16GB RAM", "Amazon India"),
@@ -171,7 +175,7 @@ class SearchPipelineServicesTest {
         SearchRelevanceService service = new SearchRelevanceService();
 
         ProviderSearchResult iphoneResult = new ProviderSearchResult(
-                "SERPAPI",
+                "DISCOVERY",
                 "iPhone 17 Pro Max",
                 List.of(
                         product("Apple iPhone 17 Pro Max 256GB", "Amazon India"),
@@ -210,7 +214,7 @@ class SearchPipelineServicesTest {
                 "https://www.croma.com/iphone-17-pro-max",
                 null,
                 null,
-                "SERPAPI",
+                "DISCOVERY",
                 OfferAvailability.UNKNOWN
         );
 
@@ -275,7 +279,7 @@ class SearchPipelineServicesTest {
         SearchRelevanceService service = new SearchRelevanceService();
 
         ProviderSearchResult result = new ProviderSearchResult(
-                "SERPAPI",
+                "DISCOVERY",
                 "Vivo Y28S 5G Mobile Phone",
                 List.of(
                         product("vivo Y28s 5G (Vintage Red, 4GB RAM, 128GB Storage)", "93mobiles"),
@@ -351,7 +355,7 @@ class SearchPipelineServicesTest {
                         "https://phonebuy.com/products/portronics-harmonics-twins-s16",
                         null,
                         null,
-                        "SERPAPI",
+                        "DISCOVERY",
                         OfferAvailability.IN_STOCK
                 ),
                 phonebuyHtml
@@ -387,7 +391,7 @@ class SearchPipelineServicesTest {
                         "https://www.indiamart.com/proddetail/qubo-123.html",
                         null,
                         null,
-                        "SERPAPI",
+                        "DISCOVERY",
                         OfferAvailability.UNKNOWN
                 ),
                 html
@@ -484,11 +488,11 @@ class SearchPipelineServicesTest {
 
     @Test
     void orchestratorCachesSuccessfulResultsToAvoidRepeatedProviderApiCalls() {
-        AtomicInteger providerCalls = new AtomicInteger(0);
-        ShoppingProvider mockProvider = new ShoppingProvider() {
+        AtomicInteger adapterCalls = new AtomicInteger(0);
+        VendorSourceAdapter mockAdapter = new VendorSourceAdapter() {
             @Override
-            public String getProviderName() {
-                return "SERPAPI";
+            public String getSourceName() {
+                return "DISCOVERY";
             }
 
             @Override
@@ -497,11 +501,27 @@ class SearchPipelineServicesTest {
             }
 
             @Override
-            public Mono<ProviderSearchResult> search(ProviderSearchRequest request) {
-                providerCalls.incrementAndGet();
-                return Mono.just(new ProviderSearchResult(
-                        "SERPAPI",
+            public boolean supportsUrl(String url) {
+                return url != null && url.contains("indiamart.com");
+            }
+
+            @Override
+            public Flux<String> discoverListingUrls(DiscoveryRequest request) {
+                return Flux.empty();
+            }
+
+            @Override
+            public Mono<List<ProviderProduct>> extractOffers(String listingUrl, DiscoveryRequest request) {
+                return Mono.just(List.of());
+            }
+
+            @Override
+            public Mono<DiscoveryResult> discoverAndExtract(DiscoveryRequest request) {
+                adapterCalls.incrementAndGet();
+                return Mono.just(new DiscoveryResult(
+                        "DISCOVERY",
                         request.query(),
+                        List.of("https://www.indiamart.com/proddetail/qubo-123.html"),
                         List.of(product("Qubo Smart Cam 360 3MP", "IndiaMART")),
                         Instant.now(),
                         true,
@@ -510,15 +530,15 @@ class SearchPipelineServicesTest {
             }
         };
 
-        ShoppingProviderOrchestrator orchestrator =
-                new ShoppingProviderOrchestrator(List.of(mockProvider), 25, 15);
+        DiscoveryOrchestrator orchestrator =
+                new DiscoveryOrchestrator(new VendorSourceRegistry(List.of(mockAdapter)), 25, 15);
 
-        ProviderSearchRequest first = new ProviderSearchRequest("Qubo Smart Cam 360", "India", "English", "in");
-        ProviderSearchRequest repeat = new ProviderSearchRequest("  qubo   smart cam 360 ", "India", "English", "in");
+        DiscoveryRequest first = new DiscoveryRequest("Qubo Smart Cam 360", "in", "India", "English", true, 1, List.of());
+        DiscoveryRequest repeat = new DiscoveryRequest("  qubo   smart cam 360 ", "in", "India", "English", true, 1, List.of());
 
-        assertEquals(1, orchestrator.searchAll(first).block().get(0).products().size());
-        assertEquals(1, orchestrator.searchAll(repeat).block().get(0).products().size());
-        assertEquals(1, providerCalls.get());
+        assertEquals(1, orchestrator.discoverAsProviderResults(first).block().get(0).products().size());
+        assertEquals(1, orchestrator.discoverAsProviderResults(repeat).block().get(0).products().size());
+        assertEquals(1, adapterCalls.get());
     }
 
     @Test
@@ -526,7 +546,7 @@ class SearchPipelineServicesTest {
         SearchRelevanceService service = new SearchRelevanceService();
 
         ProviderSearchResult input = new ProviderSearchResult(
-                "SERPAPI",
+                "DISCOVERY",
                 "Qubo Smart Camera 360 3MP",
                 List.of(
                         new ProviderProduct(
@@ -540,7 +560,7 @@ class SearchPipelineServicesTest {
                                 "https://www.indiamart.com/proddetail/qubo-smart-cam-360-3mp-123.html",
                                 null,
                                 null,
-                                "SERPAPI",
+                                "DISCOVERY",
                                 OfferAvailability.UNKNOWN
                         ),
                         new ProviderProduct(
@@ -554,7 +574,7 @@ class SearchPipelineServicesTest {
                                 "https://www.indiamart.com/proddetail/qubo-smart-cam-360-456.html",
                                 null,
                                 null,
-                                "SERPAPI",
+                                "DISCOVERY",
                                 OfferAvailability.UNKNOWN
                         )
                 ),
@@ -615,6 +635,91 @@ class SearchPipelineServicesTest {
         assertTrue(ProviderUrlUtils.isDirectVendorUrl("https://www.easymeds.in/product/vicks-vaporub-50ml"));
     }
 
+    @Test
+    void directPageEnrichmentExtractsCamelCaseSellingPriceJson() {
+        DirectPageEnrichmentService enricher =
+                new DirectPageEnrichmentService(new ObjectMapper(), true);
+
+        ProviderProduct noPriceProduct = new ProviderProduct(
+                "Milton Sipstar 875ml Bottle",
+                "Croma",
+                "croma.com",
+                null,
+                null,
+                null,
+                "INR",
+                "https://www.croma.com/milton-sipstar-875ml",
+                null,
+                null,
+                "DISCOVERY",
+                OfferAvailability.UNKNOWN
+        );
+
+        String html = """
+                <html>
+                  <body>
+                    <script>window.__INITIAL_STATE__ = {"sellingPrice": "349.00", "mrp": 499};</script>
+                    <div>In Stock</div>
+                  </body>
+                </html>
+                """;
+
+        ProviderProduct enriched = enricher.extractMetadata(noPriceProduct, html);
+        assertEquals(new BigDecimal("349.00"), enriched.price());
+        assertEquals(OfferAvailability.IN_STOCK, enriched.availability());
+    }
+
+    @Test
+    void directPageEnrichmentExtractsDeliveryDateLocationsStockAndListSpecs() {
+        DirectPageEnrichmentService enricher =
+                new DirectPageEnrichmentService(new ObjectMapper(), true);
+
+        String html = """
+                <html>
+                  <head>
+                    <script type="application/ld+json">
+                      {
+                        "@context": "https://schema.org",
+                        "@type": "Product",
+                        "name": "JK Copier A4 Paper",
+                        "offers": {
+                          "@type": "Offer",
+                          "price": "295",
+                          "availability": "https://schema.org/InStock",
+                          "shippingDetails": {
+                            "@type": "OfferShippingDetails",
+                            "deliveryTime": {
+                              "@type": "ShippingDeliveryTime",
+                              "transitTime": { "minValue": 2, "maxValue": 4, "unitCode": "DAY" }
+                            },
+                            "shippingDestination": { "addressCountry": "IN" }
+                          }
+                        }
+                      }
+                    </script>
+                  </head>
+                  <body>
+                    <ul>
+                      <li><strong>GSM:</strong> 75 GSM</li>
+                      <li><strong>Colour:</strong> Bright White</li>
+                    </ul>
+                    <div>Delivery by Mon, 21 Dec · Pan India delivery</div>
+                  </body>
+                </html>
+                """;
+
+        ProviderProduct enriched = enricher.extractMetadata(
+                product("JK Copier A4 Paper", "IndiaMART"),
+                html
+        );
+
+        assertEquals(OfferAvailability.IN_STOCK, enriched.availability());
+        assertEquals("75 GSM", enriched.specifications().get("GSM"));
+        assertEquals("Bright White", enriched.specifications().get("Colour"));
+        assertTrue(enriched.deliveryInformation().contains("Expected delivery: 2-4 days"));
+        assertTrue(enriched.deliveryInformation().contains("Pan India delivery"));
+    }
+
     private ProviderProduct product(String title, String merchant) {
         return new ProviderProduct(
                 title,
@@ -627,7 +732,7 @@ class SearchPipelineServicesTest {
                 "https://www.croma.com/vivo-t2x-5g",
                 null,
                 null,
-                "SERPAPI",
+                "DISCOVERY",
                 OfferAvailability.UNKNOWN
         );
     }

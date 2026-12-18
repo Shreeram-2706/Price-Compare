@@ -7,15 +7,18 @@ import com.pricecompare.pricecompare_backend.integration.provider.ProviderProduc
 import com.pricecompare.pricecompare_backend.integration.provider.ProviderSearchResult;
 import com.pricecompare.pricecompare_backend.integration.provider.ProviderUrlUtils;
 
+import io.netty.resolver.DefaultAddressResolverGroup;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.HttpClient;
 
 import java.math.BigDecimal;
 import java.net.URI;
@@ -29,106 +32,63 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Pure-Java authorized direct-page metadata & specification scraper.
- * Fetches public Schema.org JSON-LD, microdata, OpenGraph, HTML spec tables,
- * and explicit stock quantity notices from direct non-Google vendor URLs,
- * without bypassing any access controls or CAPTCHAs.
- */
+
 @Service
 public class DirectPageEnrichmentService {
-
     private static final Logger log = LoggerFactory.getLogger(DirectPageEnrichmentService.class);
 
-    private static final int MAX_URLS_PER_SEARCH = 35;
+    private static final int MAX_URLS_PER_SEARCH = 100;
     private static final int MAX_DESCRIPTION_LENGTH = 900;
     private static final int MAX_SPEC_COUNT = 16;
-    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(3);
-    private static final Duration BATCH_TIMEOUT = Duration.ofSeconds(9);
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(5);
+    private static final String BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-    private static final Pattern JSON_LD_PATTERN = Pattern.compile(
-            "<script[^>]*type=[\"']application/ld\\+json[\"'][^>]*>(.*?)</script>",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL
-    );
+    private static final Pattern JSON_LD_PATTERN = Pattern.compile("<script[^>]*type=[\"']application/ld\\+json[\"'][^>]*>(.*?)</script>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
-    private static final Pattern META_AVAILABILITY_PATTERN = Pattern.compile(
-            "<meta[^>]+(?:property|name)=[\"'](?:product:availability|og:availability|availability)[\"'][^>]+content=[\"']([^\"']+)[\"']",
+    private static final Pattern META_AVAILABILITY_PATTERN = Pattern.compile("<meta[^>]+(?:property|name)=[\"'](?:product:availability|og:availability|availability)[\"'][^>]+content=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern MICRODATA_AVAILABILITY_PATTERN = Pattern.compile("itemprop=[\"']availability[\"'][^>]+(?:href|content)=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern OG_IMAGE_PATTERN = Pattern.compile("<meta[^>]+(?:(?:property|name)=[\"'](?:og:image(?::secure_url|:url)?|twitter:image(?::src)?)[\"'][^>]+content=[\"']([^\"']+)[\"']|content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"'](?:og:image(?::secure_url|:url)?|twitter:image(?::src)?)[\"'])", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern LINK_IMAGE_SRC_PATTERN = Pattern.compile("<link[^>]+rel=[\"']image_src[\"'][^>]+href=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern IMG_ATTR_IMAGE_PATTERN = Pattern.compile("<img[^>]+(?:data-old-hires=|id=[\"']landingImage[\"'][^>]*src=|itemprop=[\"']image[\"'][^>]*src=)[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern META_DESCRIPTION_PATTERN = Pattern.compile("<meta[^>]+(?:name|property)=[\"'](?:description|og:description)[\"'][^>]+content=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern META_PRICE_PATTERN = Pattern.compile("<meta[^>]+(?:property|name)=[\"'](?:product:price:amount|og:price:amount)[\"'][^>]+content=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern META_CURRENCY_PATTERN = Pattern.compile("<meta[^>]+(?:property|name)=[\"'](?:product:price:currency|og:price:currency)[\"'][^>]+content=[\"']([^\"']+)[\"']",Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern MICRODATA_PRICE_PATTERN = Pattern.compile("itemprop=[\"']price[\"'][^>]+content=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern INLINE_JSON_PRICE_PATTERN = Pattern.compile("\"(?:selling_?[pP]rice|final_?[pP]rice|offer_?[pP]rice|discounted_?[pP]rice|sale_?[pP]rice|special_?[pP]rice|deal_?[pP]rice|mrp_?[pP]rice)\"\\s*:\\s*\"?([1-9][0-9]{1,7}(?:\\.[0-9]{1,2})?)\"?");
+
+    private static final Pattern HTML_INR_PRICE_PATTERN = Pattern.compile("(?:₹|Rs\\.?)\\s*([1-9][0-9,]{1,9}(?:\\.[0-9]{1,2})?)");
+
+    private static final Pattern TABLE_ROW_PAIR_PATTERN = Pattern.compile("<tr[^>]*>\\s*<t[hd][^>]*>(.*?)</t[hd]>\\s*<td[^>]*>(.*?)</td>\\s*</tr>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+    private static final Pattern DL_PAIR_PATTERN = Pattern.compile("<dt[^>]*>(.*?)</dt>\\s*<dd[^>]*>(.*?)</dd>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+    private static final Pattern LI_COLON_PAIR_PATTERN = Pattern.compile("<li[^>]*>\\s*(?:<[^>]+>)*\\s*([A-Za-z][A-Za-z0-9 /&-]{1,35})\\s*:\\s*(?:</[^>]+>)*\\s*([^<]{2,90})\\s*</li>", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern EXPECTED_DELIVERY_PATTERN = Pattern.compile(
+            "\\b((?:free\\s+)?(?:delivery|get\\s+it|delivered|arrives)\\s+(?:by|on)\\s+(?:tomorrow|today|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\\s*\\d{1,2}\\s+[a-z]{3,9}|\\d{1,2}\\s+[a-z]{3,9}(?:\\s+\\d{4})?)|(?:expected|estimated)\\s+delivery\\s*(?:date|time)?\\s*[:\\-]?\\s*[a-z0-9,\\-\\s]{3,35}|(?:delivers?|delivered|ships?)\\s+(?:in|within)\\s+\\d{1,2}(?:\\s*-\\s*\\d{1,2})?\\s+(?:business\\s+|working\\s+)?(?:days?|hours?|hrs)|(?:same|next)[- ]day\\s+delivery)\\b",
             Pattern.CASE_INSENSITIVE
     );
 
-    private static final Pattern MICRODATA_AVAILABILITY_PATTERN = Pattern.compile(
-            "itemprop=[\"']availability[\"'][^>]+(?:href|content)=[\"']([^\"']+)[\"']",
+    private static final Pattern DELIVERY_LOCATION_PATTERN = Pattern.compile(
+            "\\b(pan[- ]india\\s+delivery|(?:ships|delivers|deliverable)\\s+(?:across|all\\s+over)\\s+india|delivery\\s+(?:available\\s+)?(?:in|to|across)\\s+[A-Za-z][A-Za-z\\s,]{2,32}|ships\\s+from\\s+[A-Za-z][A-Za-z\\s,]{2,28})\\b",
             Pattern.CASE_INSENSITIVE
     );
 
-    private static final Pattern OG_IMAGE_PATTERN = Pattern.compile(
-            "<meta[^>]+(?:(?:property|name)=[\"'](?:og:image(?::secure_url|:url)?|twitter:image(?::src)?)[\"'][^>]+content=[\"']([^\"']+)[\"']|content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"'](?:og:image(?::secure_url|:url)?|twitter:image(?::src)?)[\"'])",
-            Pattern.CASE_INSENSITIVE
-    );
+    private static final Pattern STOCK_COUNT_PATTERN = Pattern.compile("(only\\s+[1-9]\\d{0,3}\\s+left\\s+in\\s+stock|\\b[1-9]\\d{0,3}\\s+left\\s+in\\s+stock|\\b[1-9]\\d{0,4}\\s+(?:units?|pcs?|pieces?|items?)\\s+(?:in\\s+stock|available)|(?:available\\s+stock|stock\\s+available|quantity\\s+available)\\s*[:=\\-]\\s*[1-9]\\d{0,4}(?:\\s*(?:units?|pcs?|pieces?|items?))?|in\\s+stock\\s*\\(\\s*[1-9]\\d{0,4}\\s*(?:units?|pcs?|pieces?|items?)?\\s*\\)|\\b(?:moq|min\\.?\\s*order(?:\\s*(?:qty|quantity))?)\\s*[:=\\-]\\s*[1-9]\\d{0,4}\\s+(?:pcs?|pieces?|units?|sets?|boxes?|cartons?|packs?|nos?)\\b|\\bminimum\\s+[1-9]\\d{0,4}\\s+(?:pcs?|pieces?|units?|sets?|boxes?|cartons?)\\b)", Pattern.CASE_INSENSITIVE);
 
-    private static final Pattern LINK_IMAGE_SRC_PATTERN = Pattern.compile(
-            "<link[^>]+rel=[\"']image_src[\"'][^>]+href=[\"']([^\"']+)[\"']",
-            Pattern.CASE_INSENSITIVE
-    );
+    private static final Pattern POSITIVE_STOCK_COUNT_PATTERN = Pattern.compile("(only\\s+([1-9]\\d{0,3})\\s+left|([1-9]\\d{0,4})\\s+(?:left\\s+in\\s+stock|(?:units?|pcs?|pieces?|items?)\\s+(?:in\\s+stock|available))|(?:available\\s+stock|stock\\s+available|quantity\\s+available)\\s*[:\\-]?\\s*([1-9]\\d{0,4})|in\\s+stock\\s*\\(\\s*([1-9]\\d{0,4}))", Pattern.CASE_INSENSITIVE);
 
-    private static final Pattern IMG_ATTR_IMAGE_PATTERN = Pattern.compile(
-            "<img[^>]+(?:data-old-hires=|id=[\"']landingImage[\"'][^>]*src=|itemprop=[\"']image[\"'][^>]*src=)[\"']([^\"']+)[\"']",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private static final Pattern META_DESCRIPTION_PATTERN = Pattern.compile(
-            "<meta[^>]+(?:name|property)=[\"'](?:description|og:description)[\"'][^>]+content=[\"']([^\"']+)[\"']",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private static final Pattern META_PRICE_PATTERN = Pattern.compile(
-            "<meta[^>]+(?:property|name)=[\"'](?:product:price:amount|og:price:amount)[\"'][^>]+content=[\"']([^\"']+)[\"']",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private static final Pattern META_CURRENCY_PATTERN = Pattern.compile(
-            "<meta[^>]+(?:property|name)=[\"'](?:product:price:currency|og:price:currency)[\"'][^>]+content=[\"']([^\"']+)[\"']",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private static final Pattern MICRODATA_PRICE_PATTERN = Pattern.compile(
-            "itemprop=[\"']price[\"'][^>]+content=[\"']([^\"']+)[\"']",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private static final Pattern INLINE_JSON_PRICE_PATTERN = Pattern.compile(
-            "\"(?:selling_?price|final_?price|offer_?price|discounted_?price|sale_?price|mrp_?price)\"\\s*:\\s*\"?([1-9][0-9]{1,7}(?:\\.[0-9]{1,2})?)\"?",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private static final Pattern HTML_INR_PRICE_PATTERN = Pattern.compile(
-            "(?:₹|Rs\\.?)\\s*([1-9][0-9,]{1,9}(?:\\.[0-9]{1,2})?)"
-    );
-
-    private static final Pattern TABLE_ROW_PAIR_PATTERN = Pattern.compile(
-            "<tr[^>]*>\\s*<t[hd][^>]*>(.*?)</t[hd]>\\s*<td[^>]*>(.*?)</td>\\s*</tr>",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL
-    );
-
-    private static final Pattern DL_PAIR_PATTERN = Pattern.compile(
-            "<dt[^>]*>(.*?)</dt>\\s*<dd[^>]*>(.*?)</dd>",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL
-    );
-
-    private static final Pattern STOCK_COUNT_PATTERN = Pattern.compile(
-            "(only\\s+[1-9]\\d{0,3}\\s+left\\s+in\\s+stock|\\b[1-9]\\d{0,3}\\s+left\\s+in\\s+stock|\\b[1-9]\\d{0,4}\\s+(?:units?|pcs?|pieces?|items?)\\s+(?:in\\s+stock|available)|(?:available\\s+stock|stock\\s+available|quantity\\s+available)\\s*[:=\\-]\\s*[1-9]\\d{0,4}(?:\\s*(?:units?|pcs?|pieces?|items?))?|in\\s+stock\\s*\\(\\s*[1-9]\\d{0,4}\\s*(?:units?|pcs?|pieces?|items?)?\\s*\\)|\\b(?:moq|min\\.?\\s*order(?:\\s*(?:qty|quantity))?)\\s*[:=\\-]\\s*[1-9]\\d{0,4}\\s+(?:pcs?|pieces?|units?|sets?|boxes?|cartons?|packs?|nos?)\\b|\\bminimum\\s+[1-9]\\d{0,4}\\s+(?:pcs?|pieces?|units?|sets?|boxes?|cartons?)\\b)",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private static final Pattern POSITIVE_STOCK_COUNT_PATTERN = Pattern.compile(
-            "(only\\s+([1-9]\\d{0,3})\\s+left|([1-9]\\d{0,4})\\s+(?:left\\s+in\\s+stock|(?:units?|pcs?|pieces?|items?)\\s+(?:in\\s+stock|available))|(?:available\\s+stock|stock\\s+available|quantity\\s+available)\\s*[:\\-]?\\s*([1-9]\\d{0,4})|in\\s+stock\\s*\\(\\s*([1-9]\\d{0,4}))",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private static final Pattern SCRIPT_OR_STYLE_PATTERN = Pattern.compile(
-            "<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL
-    );
+    private static final Pattern SCRIPT_OR_STYLE_PATTERN = Pattern.compile("<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     private static final Pattern HTML_TAG_PATTERN = Pattern.compile("<[^>]+>");
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
@@ -137,15 +97,19 @@ public class DirectPageEnrichmentService {
     private final ObjectMapper objectMapper;
     private final boolean enabled;
 
-    public DirectPageEnrichmentService(
-            ObjectMapper objectMapper,
-            @Value("${pricecompare.enrichment.direct-page.enabled:true}") boolean enabled
-    ) {
+    public DirectPageEnrichmentService(ObjectMapper objectMapper, @Value("${pricecompare.enrichment.direct-page.enabled:true}") boolean enabled) {
+        HttpClient httpClient = HttpClient.create()
+                .resolver(DefaultAddressResolverGroup.INSTANCE)
+                .followRedirect(true)
+                .responseTimeout(REQUEST_TIMEOUT);
         this.webClient = WebClient.builder()
+                .clientConnector(new ReactorClientHttpConnector(httpClient))
                 .codecs(configurer -> configurer
                         .defaultCodecs()
                         .maxInMemorySize(4 * 1024 * 1024))
-                .defaultHeader(HttpHeaders.ACCEPT, "text/html,application/xhtml+xml")
+                .defaultHeader(HttpHeaders.ACCEPT, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .defaultHeader(HttpHeaders.ACCEPT_LANGUAGE, "en-IN,en;q=0.9")
+                .defaultHeader(HttpHeaders.USER_AGENT, BROWSER_USER_AGENT)
                 .build();
         this.objectMapper = objectMapper;
         this.enabled = enabled;
@@ -157,35 +121,47 @@ public class DirectPageEnrichmentService {
         }
 
         AtomicInteger remainingBudget = new AtomicInteger(MAX_URLS_PER_SEARCH);
-        List<ProviderSearchResult> enrichedResults = new ArrayList<>(results.size());
+        List<ProviderSearchResult> passOneResults = new ArrayList<>(results.size());
 
+        // Pass 1 across all providers: prioritize unpriced / unknown-stock offers first.
         for (ProviderSearchResult result : results) {
-            if (result == null || !result.successful()
-                    || result.products() == null || result.products().isEmpty()) {
-                enrichedResults.add(result);
+            if (result == null || !result.successful() || result.products() == null || result.products().isEmpty()) {
+                passOneResults.add(result);
                 continue;
             }
-
-            List<ProviderProduct> updatedProducts = enrichProviderProducts(result.products(), remainingBudget);
-
-            enrichedResults.add(new ProviderSearchResult(
-                    result.providerName(),
-                    result.searchQuery(),
-                    updatedProducts == null ? result.products() : updatedProducts,
-                    result.retrievedAt(),
-                    result.successful(),
-                    result.errorMessage()
-            ));
+            List<ProviderProduct> updated = enrichBatch(result.products(), true, remainingBudget);
+            passOneResults.add(withProducts(result, updated));
         }
 
-        return propagateSharedProductDetails(enrichedResults);
+        if (remainingBudget.get() <= 0) {
+            return propagateSharedProductDetails(passOneResults);
+        }
+
+        // Pass 2 across all providers: fill missing specs, descriptions, images, and MRP.
+        List<ProviderSearchResult> passTwoResults = new ArrayList<>(passOneResults.size());
+        for (ProviderSearchResult result : passOneResults) {
+            if (result == null || !result.successful() || result.products() == null || result.products().isEmpty()) {
+                passTwoResults.add(result);
+                continue;
+            }
+            List<ProviderProduct> updated = enrichBatch(result.products(), false, remainingBudget);
+            passTwoResults.add(withProducts(result, updated));
+        }
+
+        return propagateSharedProductDetails(passTwoResults);
     }
 
-    /**
-     * Shares verified product descriptions and specifications across matching offers
-     * of the same variant (never leaking specs across different RAM/storage/CPU/capacity variants),
-     * and enriches missing core technical attributes from titles/descriptions when available.
-     */
+    private ProviderSearchResult withProducts(ProviderSearchResult source, List<ProviderProduct> products) {
+        return new ProviderSearchResult(
+                source.providerName(),
+                source.searchQuery(),
+                products == null ? source.products() : products,
+                source.retrievedAt(),
+                source.successful(),
+                source.errorMessage()
+        );
+    }
+
     private List<ProviderSearchResult> propagateSharedProductDetails(List<ProviderSearchResult> results) {
         Map<String, String> descByVariant = new LinkedHashMap<>();
         Map<String, Map<String, String>> specsByVariant = new LinkedHashMap<>();
@@ -196,6 +172,7 @@ public class DirectPageEnrichmentService {
             if (result == null || result.products() == null) {
                 continue;
             }
+
             for (ProviderProduct p : result.products()) {
                 if (p == null) {
                     continue;
@@ -207,12 +184,14 @@ public class DirectPageEnrichmentService {
                         descByVariant.put(variantKey, p.description());
                     }
                 }
+
                 if (p.specifications() != null && !p.specifications().isEmpty()) {
                     Map<String, String> currentSpecs = specsByVariant.get(variantKey);
                     if (currentSpecs == null || p.specifications().size() > currentSpecs.size()) {
                         specsByVariant.put(variantKey, p.specifications());
                     }
                 }
+
                 if (hasText(p.imageUrl()) && ProviderUrlUtils.isUsableImageUrl(p.imageUrl())) {
                     boolean isVerifiedShoppingThumb = p.imageUrl().contains("gstatic.com");
                     if (isVerifiedShoppingThumb || !imageByVariant.containsKey(variantKey)) {
@@ -237,6 +216,7 @@ public class DirectPageEnrichmentService {
                 if (p == null) {
                     continue;
                 }
+
                 String variantKey = extractVariantSignature(p.productTitle());
                 String sharedDesc = descByVariant.get(variantKey);
                 Map<String, String> sharedSpecs = specsByVariant.getOrDefault(variantKey, Map.of());
@@ -288,7 +268,6 @@ public class DirectPageEnrichmentService {
                     result.errorMessage()
             ));
         }
-
         return propagated;
     }
 
@@ -385,47 +364,34 @@ public class DirectPageEnrichmentService {
         return false;
     }
 
-    private List<ProviderProduct> enrichProviderProducts(
+    private List<ProviderProduct> enrichBatch(
             List<ProviderProduct> products,
+            boolean priorityPriceOrStockOnly,
             AtomicInteger remainingBudget
     ) {
-        List<ProviderProduct> passOne = Flux.fromIterable(products)
+        if (remainingBudget.get() <= 0) {
+            return products;
+        }
+
+        List<ProviderProduct> enriched = Flux.fromIterable(products)
                 .flatMapSequential(
-                        product -> needsPriceOrStock(product)
-                                ? enrichIfEligible(product, remainingBudget)
-                                : Mono.justOrEmpty(product),
-                        10
+                        product -> {
+                            boolean matchesPass = priorityPriceOrStockOnly == needsPriceOrStock(product);
+                            return matchesPass
+                                    ? enrichIfEligible(product, remainingBudget)
+                                    : Mono.justOrEmpty(product);
+                        },
+                        20
                 )
                 .collectList()
-                .timeout(BATCH_TIMEOUT)
                 .onErrorReturn(products)
                 .block();
 
-        List<ProviderProduct> baseline = passOne == null ? products : passOne;
-        if (remainingBudget.get() <= 0) {
-            return baseline;
-        }
-
-        List<ProviderProduct> passTwo = Flux.fromIterable(baseline)
-                .flatMapSequential(
-                        product -> !needsPriceOrStock(product)
-                                ? enrichIfEligible(product, remainingBudget)
-                                : Mono.justOrEmpty(product),
-                        10
-                )
-                .collectList()
-                .timeout(BATCH_TIMEOUT)
-                .onErrorReturn(baseline)
-                .block();
-
-        return passTwo == null ? baseline : passTwo;
+        return enriched == null ? products : enriched;
     }
 
     private boolean needsPriceOrStock(ProviderProduct product) {
-        return product != null
-                && (product.price() == null
-                || product.availability() == OfferAvailability.UNKNOWN
-                || isSuspiciousDeliveryOrFeePrice(product.price(), product.originalPrice(), product.originalPrice()));
+        return product != null && (product.price() == null || product.availability() == OfferAvailability.UNKNOWN || isSuspiciousDeliveryOrFeePrice(product.price(), product.originalPrice(), product.originalPrice()));
     }
 
     public record ScrapedOfferSnapshot(
@@ -447,14 +413,8 @@ public class DirectPageEnrichmentService {
                 });
     }
 
-    private Mono<ProviderProduct> enrichIfEligible(
-            ProviderProduct product,
-            AtomicInteger remainingBudget
-    ) {
-        if (product == null
-                || !needsEnrichment(product)
-                || !isDirectRetailerUrl(product.productUrl())
-                || remainingBudget.getAndDecrement() <= 0) {
+    private Mono<ProviderProduct> enrichIfEligible(ProviderProduct product, AtomicInteger remainingBudget) {
+        if (product == null || !needsEnrichment(product) || !isDirectRetailerUrl(product.productUrl()) || remainingBudget.getAndDecrement() <= 0) {
             return Mono.justOrEmpty(product);
         }
 
@@ -488,12 +448,10 @@ public class DirectPageEnrichmentService {
         BigDecimal price = scraped.price != null ? scraped.price : extractMetaPrice(html);
         if (price == null) {
             price = extractMicrodataPrice(html);
-        }C
+        }
         String extractedVisibleText = stripTagsAndScripts(html);
         String stockNote = extractStockNoteFromText(extractedVisibleText);
-        OfferAvailability availability = resolveAvailabilityFromPage(
-                scraped, html, extractedVisibleText, stockNote, OfferAvailability.UNKNOWN
-        );
+        OfferAvailability availability = resolveAvailabilityFromPage(scraped, html, extractedVisibleText, stockNote, OfferAvailability.UNKNOWN);
 
         if (price == null) {
             price = extractFallbackHtmlPrice(extractedVisibleText, html);
@@ -531,6 +489,7 @@ public class DirectPageEnrichmentService {
                 || product.availability() == OfferAvailability.UNKNOWN
                 || !hasText(product.description())
                 || !hasText(product.imageUrl())
+                || !hasText(product.deliveryInformation())
                 || product.originalPrice() == null
                 || product.specifications() == null
                 || product.specifications().isEmpty();
@@ -569,9 +528,7 @@ public class DirectPageEnrichmentService {
             stockNote = extractStockNoteFromText(product.description());
         }
 
-        OfferAvailability availability = resolveAvailabilityFromPage(
-                scraped, html, visibleText, stockNote, product.availability()
-        );
+        OfferAvailability availability = resolveAvailabilityFromPage(scraped, html, visibleText, stockNote, product.availability());
 
         String imageUrl = normalizeImageUrl(product.imageUrl(), product.productUrl());
         if (!hasText(imageUrl)) {
@@ -588,6 +545,8 @@ public class DirectPageEnrichmentService {
         BigDecimal originalPrice = product.originalPrice() != null
                 ? product.originalPrice()
                 : scraped.mrp;
+
+        String deliveryInfo = resolveDeliveryInformation(scraped, visibleText, product.deliveryInformation());
 
         Map<String, String> mergedSpecs = new LinkedHashMap<>();
         if (product.specifications() != null) {
@@ -606,7 +565,7 @@ public class DirectPageEnrichmentService {
                 product.currency(),
                 product.productUrl(),
                 imageUrl,
-                product.deliveryInformation(),
+                deliveryInfo,
                 product.providerName(),
                 availability,
                 cleanText(description, MAX_DESCRIPTION_LENGTH),
@@ -620,6 +579,7 @@ public class DirectPageEnrichmentService {
         OfferAvailability availability = OfferAvailability.UNKNOWN;
         String imageUrl;
         String description;
+        String deliveryInfo;
         BigDecimal mrp;
         final Map<String, String> specifications = new LinkedHashMap<>();
     }
@@ -708,11 +668,7 @@ public class DirectPageEnrichmentService {
 
         if (node.has("additionalProperty") && node.path("additionalProperty").isArray()) {
             for (JsonNode prop : node.path("additionalProperty")) {
-                addSpecEntry(
-                        data.specifications,
-                        prop.path("name").asText(""),
-                        prop.path("value").asText("")
-                );
+                addSpecEntry(data.specifications, prop.path("name").asText(""), prop.path("value").asText(""));
             }
         }
 
@@ -720,9 +676,96 @@ public class DirectPageEnrichmentService {
             collectFromJsonLdNode(node.path("offers"), data);
         }
 
+        if (!hasText(data.deliveryInfo) && node.has("shippingDetails")) {
+            String shipping = extractJsonLdShippingInfo(node.path("shippingDetails"));
+            if (hasText(shipping)) {
+                data.deliveryInfo = shipping;
+            }
+        }
+
         if (node.has("@graph")) {
             collectFromJsonLdNode(node.path("@graph"), data);
         }
+    }
+
+    private String extractJsonLdShippingInfo(JsonNode shippingNode) {
+        if (shippingNode == null || shippingNode.isNull()) {
+            return null;
+        }
+        if (shippingNode.isArray() && !shippingNode.isEmpty()) {
+            shippingNode = shippingNode.get(0);
+        }
+        List<String> parts = new ArrayList<>();
+        JsonNode deliveryTime = shippingNode.path("deliveryTime");
+        if (deliveryTime.isObject()) {
+            JsonNode transit = deliveryTime.path("transitTime");
+            if (transit.isObject()) {
+                String min = transit.path("minValue").asText("");
+                String max = transit.path("maxValue").asText("");
+                String unit = transit.path("unitCode").asText("DAY");
+                String unitLabel = unit.equalsIgnoreCase("DAY") || unit.equalsIgnoreCase("d") ? "days" : unit.toLowerCase(Locale.ROOT);
+                if (!min.isBlank() && !max.isBlank()) {
+                    parts.add("Expected delivery: " + min + "-" + max + " " + unitLabel);
+                } else if (!max.isBlank()) {
+                    parts.add("Expected delivery: up to " + max + " " + unitLabel);
+                }
+            }
+        }
+        JsonNode dest = shippingNode.path("shippingDestination");
+        if (dest.isObject()) {
+            String country = dest.path("addressCountry").asText("");
+            String region = dest.path("addressRegion").asText("");
+            if (!region.isBlank()) {
+                parts.add("Delivers to " + region);
+            } else if ("IN".equalsIgnoreCase(country)) {
+                parts.add("Pan India delivery");
+            }
+        }
+        return parts.isEmpty() ? null : cleanText(String.join(" · ", parts), 240);
+    }
+
+    private String resolveDeliveryInformation(
+            ScrapedPageData scraped,
+            String visibleText,
+            String existingDeliveryInfo
+    ) {
+        List<String> parts = new ArrayList<>();
+        if (hasText(existingDeliveryInfo)) {
+            parts.add(cleanText(existingDeliveryInfo, 140));
+        }
+        if (hasText(scraped.deliveryInfo) && !containsIgnoreCase(parts, scraped.deliveryInfo)) {
+            parts.add(scraped.deliveryInfo);
+        }
+        if (hasText(visibleText)) {
+            Matcher expectedMatcher = EXPECTED_DELIVERY_PATTERN.matcher(visibleText);
+            if (expectedMatcher.find()) {
+                String match = cleanText(expectedMatcher.group(1), 90);
+                if (hasText(match) && !containsIgnoreCase(parts, match)) {
+                    parts.add(match);
+                }
+            }
+            Matcher locationMatcher = DELIVERY_LOCATION_PATTERN.matcher(visibleText);
+            if (locationMatcher.find()) {
+                String locMatch = cleanText(locationMatcher.group(1), 80);
+                if (hasText(locMatch) && !containsIgnoreCase(parts, locMatch)) {
+                    parts.add(locMatch);
+                }
+            }
+        }
+        if (parts.isEmpty()) {
+            return null;
+        }
+        return cleanText(String.join(" · ", parts), 255);
+    }
+
+    private boolean containsIgnoreCase(List<String> existing, String candidate) {
+        String lower = candidate.toLowerCase(Locale.ROOT);
+        for (String item : existing) {
+            if (item != null && item.toLowerCase(Locale.ROOT).contains(lower)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void addJsonLdSpec(
@@ -751,6 +794,10 @@ public class DirectPageEnrichmentService {
         while (dlMatcher.find() && specs.size() < MAX_SPEC_COUNT) {
             addSpecEntry(specs, dlMatcher.group(1), dlMatcher.group(2));
         }
+        Matcher liMatcher = LI_COLON_PAIR_PATTERN.matcher(html);
+        while (liMatcher.find() && specs.size() < MAX_SPEC_COUNT) {
+            addSpecEntry(specs, liMatcher.group(1), liMatcher.group(2));
+        }
     }
 
     private void addSpecEntry(Map<String, String> specs, String rawKey, String rawValue) {
@@ -762,8 +809,7 @@ public class DirectPageEnrichmentService {
         if (!hasText(key) || !hasText(value)) {
             return;
         }
-        if (key.length() < 2 || key.contains("{") || value.contains("{")
-                || value.equalsIgnoreCase("null") || key.equalsIgnoreCase(value)) {
+        if (key.length() < 2 || key.contains("{") || value.contains("{") || value.equalsIgnoreCase("null") || key.equalsIgnoreCase(value)) {
             return;
         }
         specs.putIfAbsent(key, value);
@@ -805,9 +851,11 @@ public class DirectPageEnrichmentService {
         if (availability == OfferAvailability.UNKNOWN) {
             availability = extractMicrodataAvailability(html);
         }
+
         if (availability == OfferAvailability.UNKNOWN) {
             availability = extractHtmlTextAvailability(visibleText);
         }
+
         if (availability == OfferAvailability.UNKNOWN
                 && hasText(stockNote)
                 && POSITIVE_STOCK_COUNT_PATTERN.matcher(stockNote).find()) {
@@ -921,6 +969,7 @@ public class DirectPageEnrichmentService {
                 return resolved;
             }
         }
+        
         Matcher imgMatcher = IMG_ATTR_IMAGE_PATTERN.matcher(html);
         while (imgMatcher.find()) {
             String candidate = imgMatcher.group(1);

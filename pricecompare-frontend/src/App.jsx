@@ -1,17 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { searchProducts } from "./services/searchService";
+import { analyzeSearchQuery, searchProducts } from "./services/searchService";
 import SpecComparisonModal from "./components/SpecComparisonModal";
+import ProcurementAssistant from "./components/ProcurementAssistant";
+import ProcurementSummarySection from "./components/ProcurementSummarySection";
+import {
+  extractPackageAndUnitPrice,
+  extractSellerAndMarketplace,
+  sortOfferList,
+} from "./utils/procurementUiUtils";
 
 const SORT_OPTIONS = [
   { value: "PRICE_LOW_TO_HIGH", label: "Price: Low to High", tag: "LOWEST" },
   { value: "PRICE_HIGH_TO_LOW", label: "Price: High to Low", tag: "HIGHEST" },
+  { value: "MATCH_SCORE", label: "Best Match Score", tag: "MATCH" },
+  { value: "AVAILABILITY", label: "Availability: In Stock First", tag: "STOCK" },
 ];
 
 const PLACEHOLDER_EXAMPLES = [
-  "Search any product, e.g. Milton Sipstar Bottle",
+  "Search any product, e.g. Mobile Phones Under 20000",
+  "Search any product, e.g. A4 Size Paper",
   "Search any product, e.g. Dell Inspiron 15 Laptop",
-  "Search any product, e.g. Vivo Y28s 5G",
-  "Search any product, e.g. Zicom Fire Safety Valve",
+  "Search any product, e.g. Milton Sipstar Bottle",
 ];
 
 function formatPrice(price, currency = "INR") {
@@ -48,66 +57,6 @@ function getAvailabilityBadge(availability) {
     dotClass: "bg-amber-400",
     className: "border-dashed border-slate-300 bg-slate-50 text-slate-600",
   };
-}
-
-function formatVerifiedInfo(timestamp) {
-  if (!timestamp) return null;
-  const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return null;
-
-  const diffMs = Math.max(0, Date.now() - date.getTime());
-  const diffMins = Math.floor(diffMs / 60000);
-  const diffHours = diffMs / 3600000;
-  const isStale = diffHours >= 6;
-
-  let relative;
-  if (diffMins < 1) {
-    relative = "Just now";
-  } else if (diffMins < 60) {
-    relative = `${diffMins}m ago`;
-  } else if (diffHours < 24) {
-    relative = `${Math.floor(diffHours)}h ago`;
-  } else {
-    relative = `${Math.floor(diffHours / 24)}d ago`;
-  }
-
-  const formattedTime = new Intl.DateTimeFormat("en-IN", {
-    day: "numeric",
-    month: "short",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(date);
-
-  return {
-    relative,
-    formattedTime,
-    fullTitle: `Last verified ${date.toLocaleString("en-IN")}`,
-    isStale,
-  };
-}
-
-function isWholesaleVendor(offerOrName) {
-  if (!offerOrName) return false;
-  if (typeof offerOrName === "object") {
-    if (offerOrName.wholesaleSupplier) return true;
-    offerOrName = offerOrName.retailer;
-  }
-  if (!offerOrName) return false;
-  const lower = offerOrName.toLowerCase();
-  return (
-    lower.includes("indiamart") ||
-    lower.includes("tradeindia") ||
-    lower.includes("exportersindia") ||
-    lower.includes("moglix") ||
-    lower.includes("industrybuying") ||
-    lower.includes("sufin") ||
-    lower.includes("tolexo") ||
-    lower.includes("supplyvan") ||
-    lower.includes("shakedeal") ||
-    lower.includes("udaan") ||
-    lower.includes("power2sme") ||
-    lower.includes("gem")
-  );
 }
 
 const VENDOR_DOMAIN_RULES = [
@@ -179,6 +128,19 @@ const VENDOR_DOMAIN_RULES = [
   ["ikea", "ikea.com"],
   ["cashify", "cashify.in"],
   ["hp store", "hp.com"],
+  ["shopclues", "shopclues.com"],
+  ["1mg", "1mg.com"],
+  ["pharmeasy", "pharmeasy.in"],
+  ["apollo pharmacy", "apollopharmacy.in"],
+  ["netmeds", "netmeds.com"],
+  ["purplle", "purplle.com"],
+  ["healthkart", "healthkart.com"],
+  ["headphone zone", "headphonezone.in"],
+  ["mdcomputers", "mdcomputers.in"],
+  ["vedant", "vedantcomputers.com"],
+  ["primeabgb", "primeabgb.com"],
+  ["elitehubs", "elitehubs.com"],
+  ["toolsvilla", "toolsvilla.com"],
 ];
 
 function resolveVendorDomain(vendorName, productUrl) {
@@ -244,16 +206,6 @@ function VendorBadge({ vendor, productUrl }) {
       </span>
       <span className="truncate">{label}</span>
     </span>
-  );
-}
-
-function sortOfferList(offers, sortBy) {
-  const list = [...offers];
-  if (sortBy === "PRICE_HIGH_TO_LOW") {
-    return list.sort((a, b) => (b.price ?? -1) - (a.price ?? -1));
-  }
-  return list.sort(
-    (a, b) => (a.price ?? Number.MAX_SAFE_INTEGER) - (b.price ?? Number.MAX_SAFE_INTEGER)
   );
 }
 
@@ -686,7 +638,9 @@ function OfferCard({
   }, [offer.imageUrl]);
 
   const stock = getAvailabilityBadge(offer.availability);
-  const wholesale = isWholesaleVendor(offer);
+  const { seller, marketplace } = extractSellerAndMarketplace(offer, offer._matchExplanation);
+  const { packageLabel, unitPrice, unitLabel } = extractPackageAndUnitPrice(offer);
+  const matchExp = offer._matchExplanation;
   const specs = offer.specifications ? Object.entries(offer.specifications) : [];
   const hasDiscount =
     offer.mrp != null && offer.price != null && offer.mrp > offer.price;
@@ -702,7 +656,6 @@ function OfferCard({
       ? Math.round(((offer.price - lowestPrice) / lowestPrice) * 100)
       : 0;
   const hasLongDescription = (offer.description?.length || 0) > 150;
-  const verifiedInfo = formatVerifiedInfo(offer.lastVerifiedAt);
 
   return (
     <article
@@ -741,13 +694,29 @@ function OfferCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <VendorBadge
-              vendor={offer.retailer}
+              vendor={marketplace}
               productUrl={offer.productUrl}
             />
 
-            {wholesale && (
-              <span className="rounded-lg border border-[#99f6e4] bg-[#f0fdfa] px-2.5 py-1 text-xs font-bold text-[#0f766e]">
-                Bulk Order Supplier
+            <span
+              className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                seller === "UNKNOWN"
+                  ? "border-amber-200 bg-amber-50 text-amber-800"
+                  : "border-slate-200 bg-white text-slate-700"
+              }`}
+            >
+              Seller: {seller}
+            </span>
+
+            {matchExp && (
+              <span
+                className={`rounded-lg border px-2.5 py-1 text-xs font-bold tabular-nums ${
+                  matchExp.classification === "EXACT_MATCH"
+                    ? "border-[#99f6e4] bg-[#f0fdfa] text-[#0f766e]"
+                    : "border-slate-200 bg-slate-50 text-slate-700"
+                }`}
+              >
+                {matchExp.classification === "EXACT_MATCH" ? "Exact Match" : "Compatible"} · {Math.round(matchExp.matchScore)}%
               </span>
             )}
 
@@ -763,11 +732,37 @@ function OfferCard({
               <span className={`h-1.5 w-1.5 rounded-full ${stock.dotClass}`} />
               {offer.stockNote ? `${stock.label} · ${offer.stockNote}` : stock.label}
             </span>
+
+            {offer.deliveryInfo && (
+              <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                {offer.deliveryInfo}
+              </span>
+            )}
           </div>
 
           <h3 className="mt-2.5 text-[15px] font-bold leading-snug text-slate-900 sm:text-base">
             {offer.productName}
           </h3>
+
+          {matchExp && ((matchExp.matchedSpecs?.length > 0) || (matchExp.missingSpecs?.length > 0) || (matchExp.conflictingSpecs?.length > 0)) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+              {matchExp.matchedSpecs?.length > 0 && (
+                <span className="rounded-md bg-[#f0fdfa] px-2 py-0.5 font-semibold text-[#0f766e]">
+                  Matched: {matchExp.matchedSpecs.join(", ")}
+                </span>
+              )}
+              {matchExp.missingSpecs?.length > 0 && (
+                <span className="rounded-md bg-amber-50 px-2 py-0.5 font-semibold text-amber-800">
+                  Missing: {matchExp.missingSpecs.join(", ")}
+                </span>
+              )}
+              {matchExp.conflictingSpecs?.length > 0 && (
+                <span className="rounded-md bg-rose-50 px-2 py-0.5 font-semibold text-rose-700">
+                  Conflict: {matchExp.conflictingSpecs.join(", ")}
+                </span>
+              )}
+            </div>
+          )}
 
           {offer.description && (
             <p
@@ -779,7 +774,7 @@ function OfferCard({
             </p>
           )}
 
-          {(hasLongDescription || specs.length > 0 || verifiedInfo) && (
+          {(hasLongDescription || specs.length > 0) && (
             <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
               {hasLongDescription && (
                 <button
@@ -827,26 +822,6 @@ function OfferCard({
               >
                 <span>{isSelectedForCompare ? "✓ In Compare" : "+ Compare"}</span>
               </button>
-
-              {verifiedInfo && (
-                <span
-                  title={verifiedInfo.fullTitle}
-                  className={`inline-flex items-center gap-1.5 text-[11px] font-medium tabular-nums ${
-                    verifiedInfo.isStale ? "text-amber-700" : "text-slate-400"
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      verifiedInfo.isStale ? "bg-amber-500" : "bg-[#14b8a6]/70"
-                    }`}
-                  />
-                  <span>
-                    {verifiedInfo.isStale
-                      ? `Stale · Verified ${verifiedInfo.relative} (${verifiedInfo.formattedTime})`
-                      : `Verified ${verifiedInfo.relative} · ${verifiedInfo.formattedTime}`}
-                  </span>
-                </span>
-              )}
             </div>
           )}
 
@@ -868,21 +843,23 @@ function OfferCard({
 
       <div className="flex shrink-0 flex-row items-center justify-between gap-4 border-t border-slate-100 pt-3.5 sm:w-48 sm:flex-col sm:items-end sm:justify-between sm:border-t-0 sm:border-l sm:border-slate-100 sm:pt-0 sm:pl-5">
         <div className="text-left sm:text-right">
-          {isBestPrice ? (
+          {isBestPrice && (
             <span className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-[#14b8a6] px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs">
               Best Price
             </span>
-          ) : (
-            percentHigher > 0 && (
-              <span className="mb-1.5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-amber-700">
-                +{percentHigher}% vs best
-              </span>
-            )
           )}
 
           <p className="text-2xl font-extrabold tabular-nums tracking-tight text-slate-900">
             {formatPrice(offer.price, offer.currency)}
           </p>
+
+          {(packageLabel || unitPrice != null) && (
+            <p className="mt-0.5 text-[11px] font-semibold tabular-nums text-slate-500">
+              {packageLabel ? packageLabel : ""}
+              {packageLabel && unitPrice != null ? " · " : ""}
+              {unitPrice != null ? `${formatPrice(unitPrice, offer.currency)}/${unitLabel}` : ""}
+            </p>
+          )}
 
           {hasDiscount && (
             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 sm:justify-end">
@@ -919,9 +896,12 @@ function OfferCard({
 export default function App() {
   const [query, setQuery] = useState("");
   const [sortBy, setSortBy] = useState("PRICE_LOW_TO_HIGH");
-  const [bulkOnly, setBulkOnly] = useState(false);
   const [selectedForCompare, setSelectedForCompare] = useState([]);
   const [showCompareModal, setShowCompareModal] = useState(false);
+  const [activeRequirements, setActiveRequirements] = useState(null);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [requirementAnalysis, setRequirementAnalysis] = useState(null);
+  const [analyzingQuery, setAnalyzingQuery] = useState(false);
   const [placeholderIndex, setPlaceholderIndex] = useState(0);
   const [results, setResults] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -937,7 +917,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [query]);
 
-  async function runSearch(targetQuery, targetSort = sortBy) {
+  async function runSearch(targetQuery, targetSort = sortBy, options = {}) {
     const trimmedQuery = targetQuery.trim();
 
     if (!trimmedQuery) {
@@ -948,12 +928,27 @@ export default function App() {
     setLoading(true);
     setError("");
     setResults(null);
-    setBulkOnly(false);
     setSelectedForCompare([]);
     setShowCompareModal(false);
 
+    const hasRequirements =
+      (options?.requiredSpecs && Object.keys(options.requiredSpecs).length > 0) ||
+      Boolean(options?.orderQuantity && options.orderQuantity > 1) ||
+      Boolean(options?.deliveryLocation) ||
+      Boolean(options?.expectedDeliveryDate);
+    setActiveRequirements(
+      hasRequirements
+        ? {
+            requiredSpecs: options.requiredSpecs || {},
+            orderQuantity: options.orderQuantity || null,
+            deliveryLocation: options.deliveryLocation || null,
+            expectedDeliveryDate: options.expectedDeliveryDate || null,
+          }
+        : null
+    );
+
     try {
-      const data = await searchProducts(trimmedQuery, targetSort);
+      const data = await searchProducts(trimmedQuery, targetSort, options);
       setResults(data);
     } catch (err) {
       setError(
@@ -966,9 +961,36 @@ export default function App() {
     }
   }
 
-  function handleSearch(event) {
+  async function handleSearch(event) {
     event.preventDefault();
-    runSearch(query, sortBy);
+    const trimmedQuery = query.trim();
+    if (!trimmedQuery) {
+      setError("Enter a product name or model to compare supplier quotes");
+      return;
+    }
+
+    setError("");
+    setResults(null);
+    setSelectedForCompare([]);
+    setShowCompareModal(false);
+    setAnalyzingQuery(true);
+    try {
+      const analysis = await analyzeSearchQuery(trimmedQuery);
+      if (analysis?.needsClarification) {
+        setRequirementAnalysis(analysis);
+        setAssistantOpen(true);
+        return;
+      }
+      setRequirementAnalysis(null);
+      await runSearch(trimmedQuery, sortBy, {
+        requiredSpecs: analysis?.detectedSpecs || {},
+      });
+    } catch {
+      setRequirementAnalysis(null);
+      await runSearch(trimmedQuery, sortBy);
+    } finally {
+      setAnalyzingQuery(false);
+    }
   }
 
   function getOfferKey(offer) {
@@ -991,34 +1013,56 @@ export default function App() {
     });
   }
 
+  const explanations = results?.procurementSummary?.topMatchExplanations || [];
+  const findExplanation = (offer) =>
+    explanations.find(
+      (exp) =>
+        (offer.offerId != null && exp.offerId === offer.offerId) ||
+        (exp.productName && offer.productName && exp.productName === offer.productName)
+    ) || null;
+
   const rawOffers = results?.comparisons
     ? results.comparisons.flatMap((group) =>
-        (group.offers || []).map((offer) => ({
-          ...offer,
-          imageUrl: offer.imageUrl || group.imageUrl,
-          productName: offer.productName || group.productName,
-        }))
+        (group.offers || []).map((offer) => {
+          const enriched = {
+            ...offer,
+            imageUrl: offer.imageUrl || group.imageUrl,
+            productName: offer.productName || group.productName,
+          };
+          return { ...enriched, _matchExplanation: findExplanation(enriched) };
+        })
       )
     : [];
 
-  const filteredOffers = bulkOnly
-    ? rawOffers.filter((offer) => isWholesaleVendor(offer))
-    : rawOffers;
+  const rawSimilarOffers = results?.similarComparisons
+    ? results.similarComparisons.flatMap((group) =>
+        (group.offers || []).map((offer) => {
+          const enriched = {
+            ...offer,
+            imageUrl: offer.imageUrl || group.imageUrl,
+            productName: offer.productName || group.productName,
+          };
+          return { ...enriched, _matchExplanation: findExplanation(enriched) };
+        })
+      )
+    : [];
 
-  const allOffers = sortOfferList(filteredOffers, sortBy);
+  const similarOffers = sortOfferList(rawSimilarOffers, sortBy);
+
+  const allOffers = sortOfferList(rawOffers, sortBy);
 
   const validPrices = allOffers
     .map((o) => o.price)
     .filter((p) => p != null && p > 0);
   const lowestPrice = validPrices.length > 0 ? Math.min(...validPrices) : null;
   const highestPrice = validPrices.length > 0 ? Math.max(...validPrices) : null;
-  const supplierOfferCount = rawOffers.filter((o) => isWholesaleVendor(o)).length;
   const uniqueVendors = new Set(
     allOffers.map((o) => (o.retailer || "").trim().toLowerCase()).filter(Boolean)
   ).size;
   const defaultCurrency = allOffers[0]?.currency || "INR";
 
-  const isIdle = !results && !loading && !error;
+  const isPreSearchAssistant = Boolean(requirementAnalysis && assistantOpen && !results && !loading);
+  const isIdle = !results && !loading && !error && !isPreSearchAssistant;
 
   return (
     <div className="flex min-h-screen flex-col bg-gradient-to-b from-[#f0fdfa]/65 via-white to-white text-slate-900">
@@ -1032,6 +1076,19 @@ export default function App() {
               Price<span className="text-[#14b8a6]">Compare</span>
             </span>
           </div>
+
+          {isPreSearchAssistant && (
+            <button
+              type="button"
+              onClick={() => {
+                setAssistantOpen(false);
+                setRequirementAnalysis(null);
+              }}
+              className="rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#14b8a6] hover:text-[#0f766e]"
+            >
+              ← New Search
+            </button>
+          )}
         </div>
       </header>
 
@@ -1040,6 +1097,7 @@ export default function App() {
           isIdle ? "flex flex-col justify-center py-10" : "py-7"
         }`}
       >
+        {!isPreSearchAssistant && (
         <section
           className={
             isIdle
@@ -1099,12 +1157,12 @@ export default function App() {
 
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || analyzingQuery}
                   aria-label="Search products"
                   title="Search"
                   className="group/send flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#14b8a6] text-white shadow-xs transition-[background-color,transform,box-shadow] duration-150 hover:bg-[#0d9488] hover:shadow-[0_4px_14px_rgba(20,184,166,0.35)] active:scale-90 focus:outline-none focus:ring-2 focus:ring-[#14b8a6] focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {loading ? (
+                  {loading || analyzingQuery ? (
                     <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
                   ) : (
                     <ArrowSendIcon className="h-5 w-5 transition-transform duration-150 group-hover/send:translate-x-0.5" />
@@ -1120,6 +1178,7 @@ export default function App() {
             </div>
           )}
         </section>
+        )}
 
         {loading && <LoadingSkeletons />}
 
@@ -1140,8 +1199,19 @@ export default function App() {
                   {allOffers.length} offer
                   {allOffers.length === 1 ? "" : "s"} across {uniqueVendors} supplier
                   {uniqueVendors === 1 ? "" : "s"}
-                  {supplierOfferCount > 0 && ` · ${supplierOfferCount} B2B bulk`}
                 </p>
+
+                {(results.minPriceFilter != null || results.maxPriceFilter != null) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold tabular-nums text-indigo-700">
+                      {results.minPriceFilter != null && results.maxPriceFilter != null
+                        ? `Budget: ${formatPrice(results.minPriceFilter, defaultCurrency)} – ${formatPrice(results.maxPriceFilter, defaultCurrency)}`
+                        : results.maxPriceFilter != null
+                          ? `Under ${formatPrice(results.maxPriceFilter, defaultCurrency)}`
+                          : `Above ${formatPrice(results.minPriceFilter, defaultCurrency)}`}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -1167,24 +1237,14 @@ export default function App() {
                   </>
                 )}
 
-                {rawOffers.length > 0 && (
+                {(rawOffers.length > 0 || rawSimilarOffers.length > 0) && (
                   <div className="flex flex-wrap items-center gap-2 border-l border-slate-200/80 pl-3">
                     <button
                       type="button"
-                      onClick={() => setBulkOnly((prev) => !prev)}
-                      aria-pressed={bulkOnly}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-xs transition-colors ${
-                        bulkOnly
-                          ? "border-[#14b8a6] bg-[#f0fdfa] text-[#0f766e] ring-2 ring-[#14b8a6]/15"
-                          : "border-slate-200 bg-white text-slate-700 hover:border-[#14b8a6]"
-                      }`}
+                      onClick={() => setAssistantOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#99f6e4] bg-[#f0fdfa] px-3 py-1.5 text-[11px] font-bold text-[#0f766e] shadow-xs transition-colors hover:border-[#14b8a6] hover:bg-[#ccfbf1]/50"
                     >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          bulkOnly ? "bg-[#14b8a6]" : "bg-slate-300"
-                        }`}
-                      />
-                      <span>Bulk Order Supplier</span>
+                      <span>Refine Specs</span>
                     </button>
 
                     <span className="hidden text-[11px] font-semibold text-slate-500 sm:inline">
@@ -1195,6 +1255,11 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            <ProcurementSummarySection
+              summary={results?.procurementSummary}
+              formatPrice={formatPrice}
+            />
 
             {allOffers.length > 0 ? (
               <div className="relative z-10 space-y-3.5">
@@ -1216,26 +1281,50 @@ export default function App() {
                 ))}
               </div>
             ) : (
-              <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
                 <h3 className="text-sm font-bold text-slate-800">
-                  {bulkOnly
-                    ? "No bulk order suppliers found for this search"
+                  {similarOffers.length > 0
+                    ? "No exact matches for all selected specifications"
                     : "No matching vendor offers found"}
                 </h3>
-                <p className="mt-1.5 text-xs font-medium text-slate-500">
-                  {bulkOnly
-                    ? "Turn off Bulk Order Supplier to view all matching vendors"
+                <p className="mx-auto mt-2 max-w-2xl text-xs font-medium leading-relaxed text-slate-600">
+                  {similarOffers.length > 0
+                    ? results?.missingRequirementExplanation ||
+                      "Partial matches and similar alternatives are displayed below for comparison"
                     : "Check the product name or model code and search again"}
                 </p>
-                {bulkOnly && (
-                  <button
-                    type="button"
-                    onClick={() => setBulkOnly(false)}
-                    className="mt-4 rounded-full bg-[#14b8a6] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#0d9488]"
-                  >
-                    Show all vendors
-                  </button>
-                )}
+              </div>
+            )}
+
+            {similarOffers.length > 0 && (
+              <div className="mt-10">
+                <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3">
+                  <div>
+                    <h3 className="text-base font-extrabold tracking-tight text-slate-900">
+                      Compatible Alternatives to Compare
+                    </h3>
+                    <p className="text-xs font-medium text-slate-500">
+                      {similarOffers.length} compatible alternative{similarOffers.length === 1 ? "" : "s"} with partial or unverified specs
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-3.5">
+                  {similarOffers.map((offer, index) => (
+                    <OfferCard
+                      key={offer.offerId ?? `sim-${offer.retailer}-${index}`}
+                      offer={offer}
+                      index={index}
+                      lowestPrice={lowestPrice}
+                      isBestPrice={false}
+                      isSelectedForCompare={selectedForCompare.some(
+                        (item) => getOfferKey(item) === getOfferKey(offer)
+                      )}
+                      onToggleCompare={handleToggleCompare}
+                      compareLimitReached={selectedForCompare.length >= 4}
+                    />
+                  ))}
+                </div>
               </div>
             )}
           </section>
@@ -1271,6 +1360,14 @@ export default function App() {
         {showCompareModal && selectedForCompare.length >= 2 && (
           <SpecComparisonModal
             offers={selectedForCompare}
+            query={results?.query || query}
+            resolvedCategory={results?.resolvedCategory || null}
+            targetSpecKeys={results?.targetSpecKeys || []}
+            userRequirements={{
+              ...(activeRequirements || {}),
+              minPrice: results?.minPriceFilter ?? null,
+              maxPrice: results?.maxPriceFilter ?? null,
+            }}
             onRemoveOffer={(offerToRemove) => {
               const next = selectedForCompare.filter(
                 (item) => getOfferKey(item) !== getOfferKey(offerToRemove)
@@ -1281,6 +1378,42 @@ export default function App() {
               }
             }}
             onClose={() => setShowCompareModal(false)}
+          />
+        )}
+
+        {((results && !loading) || assistantOpen) && (
+          <ProcurementAssistant
+            open={assistantOpen}
+            onOpenChange={(nextOpen) => {
+              setAssistantOpen(nextOpen);
+              if (!nextOpen) {
+                setRequirementAnalysis(null);
+              }
+            }}
+            currentQuery={results?.query || query}
+            resolvedCategory={results?.resolvedCategory || requirementAnalysis?.category || null}
+            targetSpecKeys={results?.targetSpecKeys || requirementAnalysis?.targetSpecKeys || []}
+            initialAnalysis={requirementAnalysis}
+            fullPageMode={isPreSearchAssistant}
+            showFloatingButton={false}
+            hasCompareBar={selectedForCompare.length > 0}
+            onApplyRefinedSearch={({
+              refinedQuery,
+              requiredSpecs,
+              orderQuantity,
+              deliveryLocation,
+              expectedDeliveryDate,
+            }) => {
+              setQuery(refinedQuery);
+              setAssistantOpen(false);
+              setRequirementAnalysis(null);
+              runSearch(refinedQuery, sortBy, {
+                orderQuantity,
+                deliveryLocation,
+                expectedDeliveryDate,
+                requiredSpecs,
+              });
+            }}
           />
         )}
       </main>

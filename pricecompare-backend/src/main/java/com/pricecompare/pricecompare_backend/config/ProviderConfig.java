@@ -1,45 +1,45 @@
 package com.pricecompare.pricecompare_backend.config;
 
+import io.netty.resolver.DefaultAddressResolverGroup;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.netty.http.client.HttpClient;
 
 @Configuration
-@EnableConfigurationProperties(ProviderProperties.class)
+@EnableConfigurationProperties({ProviderProperties.class, GeminiProperties.class, VendorAdapterProperties.class})
 public class ProviderConfig {
+    private ReactorClientHttpConnector systemDnsConnector() {
+        HttpClient httpClient = HttpClient.create()
+                .resolver(DefaultAddressResolverGroup.INSTANCE)
+                .followRedirect(true)
+                .compress(true);
+        return new ReactorClientHttpConnector(httpClient);
+    }
 
     @Bean
-    @Qualifier("serpApiWebClient")
-    public WebClient serpApiWebClient(ProviderProperties properties) {
-
+    @Qualifier("geminiWebClient")
+    public WebClient geminiWebClient(GeminiProperties properties) {
         return WebClient.builder()
-                .baseUrl(properties.getSerpapi().getBaseUrl())
+                .clientConnector(systemDnsConnector())
+                .baseUrl(properties.getBaseUrl())
                 .codecs(configurer -> configurer
                         .defaultCodecs()
-                        .maxInMemorySize(10 * 1024 * 1024))
+                        .maxInMemorySize(4 * 1024 * 1024))
                 .build();
     }
 
     @Bean
-    @Qualifier("dataForSeoWebClient")
-    public WebClient dataForSeoWebClient(ProviderProperties properties) {
-
+    @Qualifier("discoveryWebClient")
+    public WebClient discoveryWebClient() {
         return WebClient.builder()
-                .baseUrl(properties.getDataforseo().getBaseUrl())
+                .clientConnector(systemDnsConnector())
                 .codecs(configurer -> configurer
                         .defaultCodecs()
-                        .maxInMemorySize(10 * 1024 * 1024))
-                .defaultHeaders(headers -> {
-                    String login = properties.getDataforseo().getLogin();
-                    String password = properties.getDataforseo().getPassword();
-
-                    if (login != null && !login.isBlank()
-                            && password != null && !password.isBlank()) {
-                        headers.setBasicAuth(login, password);
-                    }
-                })
+                        .maxInMemorySize(8 * 1024 * 1024))
                 .build();
     }
 }

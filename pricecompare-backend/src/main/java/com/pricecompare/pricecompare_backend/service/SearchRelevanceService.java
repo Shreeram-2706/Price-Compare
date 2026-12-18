@@ -22,8 +22,7 @@ public class SearchRelevanceService {
 
     private static final Logger log = LoggerFactory.getLogger(SearchRelevanceService.class);
 
-    private static final Pattern COMPACT_UNIT_PATTERN =
-            Pattern.compile("(\\d+)\\s+(gb|tb|mb|ml|l|kg|g|mah|w|hz|inch|inches|cm|mm)\\b");
+    private static final Pattern COMPACT_UNIT_PATTERN = Pattern.compile("(\\d+)\\s+(gb|tb|mb|ml|l|kg|g|mah|w|hz|inch|inches|cm|mm)\\b");
 
     private static final Set<String> STOP_WORDS = Set.of(
             "a", "an", "the", "for", "with", "and",
@@ -31,25 +30,10 @@ public class SearchRelevanceService {
             "buy", "best", "price", "product"
     );
 
-    /**
-     * Generic device/category words that users often include in queries
-     * even though retailer titles omit them.
-     */
-    private static final Set<String> OPTIONAL_CATEGORY_TERMS = Set.of(
-            "mobile", "phone", "smartphone", "cellphone", "handset", "device"
-    );
+    private static final Set<String> OPTIONAL_CATEGORY_TERMS = Set.of("mobile", "phone", "smartphone", "cellphone", "handset", "device");
 
-    /**
-     * Single-word terms that unambiguously indicate an accessory or protector
-     * across product categories (never common features like "glass", "display", or "battery").
-     */
-    private static final Set<String> ACCESSORY_SINGLE_TERMS = Set.of(
-            "pouch", "holster", "tempered", "protector", "digitizer"
-    );
+    private static final Set<String> ACCESSORY_SINGLE_TERMS = Set.of("pouch", "holster", "tempered", "protector", "digitizer");
 
-    /**
-     * Multi-word accessory/spare-part phrases rejected when the user's query does not target them.
-     */
     private static final List<String> ACCESSORY_PHRASES = List.of(
             "back cover", "flip cover", "leather cover", "silicone cover",
             "mobile cover", "phone cover", "laptop cover", "tablet cover",
@@ -69,9 +53,7 @@ public class SearchRelevanceService {
             "lcd", "display", "battery", "panel", "folder", "digitizer"
     );
 
-    private static final Set<String> CROSS_BORDER_PROXY_DOMAINS = Set.of(
-            "ubuy.co.in", "ubuy.com", "desertcart.in", "desertcart.com"
-    );
+    private static final Set<String> CROSS_BORDER_PROXY_DOMAINS = Set.of("ubuy.co.in", "ubuy.com", "desertcart.in", "desertcart.com");
 
     private static final Set<String> FOREIGN_COUNTRY_TLDS = Set.of(
             ".eg", ".pk", ".ae", ".sa", ".uk", ".de", ".fr", ".it",
@@ -84,7 +66,11 @@ public class SearchRelevanceService {
             "open box", "open-box", "unboxed", "demo unit", "display unit",
             "certified pre", "grade a", "grade b", "superb condition",
             "verizon", "t-mobile", "at&t", "sprint", "xfinity",
-            "emi:", "custom 24k gold", "diamond incrustation"
+            "custom 24k gold", "diamond incrustation"
+    );
+
+    private static final List<String> TITLE_ONLY_UNWANTED_SIGNALS = List.of(
+            "emi:"
     );
 
     private static final Set<String> REFURBISHED_USED_VENDORS = Set.of(
@@ -92,41 +78,41 @@ public class SearchRelevanceService {
             "controlz", "xtracover", "2gud", "yaantra", "budli"
     );
 
-    private static final Pattern USED_CONDITION_PATTERN = Pattern.compile(
-            "\\bused\\b(?!\\s+(?:for|in|to|as|by|with|on|at)\\b)"
-    );
+    private static final Pattern USED_CONDITION_PATTERN = Pattern.compile("\\bused\\b(?!\\s+(?:for|in|to|as|by|with|on|at)\\b)");
 
-    private static final Set<String> QUERY_ALLOWS_UNWANTED = Set.of(
-            "refurbished", "renewed", "used", "second", "secondhand", "emi", "gold"
-    );
+    private static final Set<String> QUERY_ALLOWS_UNWANTED = Set.of("refurbished", "renewed", "used", "second", "secondhand", "emi", "gold");
 
-    private static final Map<String, Set<String>> SYNONYMS = Map.of(
-            "bottle", Set.of(
+    private static final Map<String, Set<String>> SYNONYMS = Map.ofEntries(
+            Map.entry("bottle", Set.of(
                     "bottle", "bottles", "flask", "flasks",
                     "sipper", "sippers", "thermos", "thermosteel",
                     "tumbler", "tumblers"
-            ),
-            "phone", Set.of("phone", "smartphone", "mobile", "handset"),
-            "mobile", Set.of("mobile", "phone", "smartphone", "handset"),
-            "laptop", Set.of("laptop", "notebook", "ultrabook", "chromebook"),
-            "earbuds", Set.of("earbuds", "earphones", "tws", "airpods"),
-            "headphones", Set.of("headphones", "headset", "earphones"),
-            "tv", Set.of("tv", "television", "smart tv"),
-            "camera", Set.of("camera", "cam", "cctv", "webcam"),
-            "cam", Set.of("cam", "camera", "cctv", "webcam")
+            )),
+            Map.entry("phone", Set.of("phone", "smartphone", "mobile", "handset")),
+            Map.entry("mobile", Set.of("mobile", "phone", "smartphone", "handset")),
+            Map.entry("laptop", Set.of("laptop", "notebook", "ultrabook", "chromebook")),
+            Map.entry("earbuds", Set.of("earbuds", "earphones", "tws", "airpods")),
+            Map.entry("earphones", Set.of("earphones", "earbuds", "tws", "headset")),
+            Map.entry("headphones", Set.of("headphones", "headset", "earphones")),
+            Map.entry("tv", Set.of("tv", "television", "smart tv")),
+            Map.entry("fridge", Set.of("fridge", "refrigerator")),
+            Map.entry("refrigerator", Set.of("refrigerator", "fridge")),
+            Map.entry("camera", Set.of("camera", "cam", "cctv", "webcam")),
+            Map.entry("cam", Set.of("cam", "camera", "cctv", "webcam"))
     );
 
-    public List<ProviderSearchResult> filterRelevantResults(
-            String query,
-            List<ProviderSearchResult> providerResults
-    ) {
-
+    public List<ProviderSearchResult> filterRelevantResults(String query, List<ProviderSearchResult> providerResults) {
         if (providerResults == null || providerResults.isEmpty()) {
             return List.of();
         }
 
-        List<String> queryTerms = tokenize(query);
-
+        boolean hasCompetingCpu = query != null
+                && query.toLowerCase(Locale.ROOT).matches(".*\\b(?:intel|i[3579])\\b.*")
+                && query.toLowerCase(Locale.ROOT).matches(".*\\b(?:amd|ryzen)\\b.*");
+        boolean hasAlternativeOr = (query != null && query.toLowerCase(Locale.ROOT).matches(".*\\bor\\b.*")) || hasCompetingCpu;
+        List<String> queryTerms = tokenize(query).stream()
+                .filter(term -> !term.equals("or") && !term.equals("and") && !term.equals("any"))
+                .toList();
         if (queryTerms.isEmpty()) {
             return providerResults;
         }
@@ -142,7 +128,6 @@ public class SearchRelevanceService {
         List<ProviderSearchResult> filteredResults = new ArrayList<>();
 
         for (ProviderSearchResult result : providerResults) {
-
             if (result == null || result.products() == null) {
                 filteredResults.add(result);
                 continue;
@@ -156,21 +141,27 @@ public class SearchRelevanceService {
 
             int minRequiredMatches = computeMinimumMatches(requiredTerms.size());
 
-            List<String> modelCodeTerms = requiredTerms.stream()
-                    .filter(this::isStrictModelCode)
-                    .toList();
+            List<String> modelCodeTerms = hasAlternativeOr
+                    ? List.of()
+                    : requiredTerms.stream()
+                            .filter(this::isStrictModelCode)
+                            .toList();
 
             List<ProviderProduct> relevantProducts = nonAccessoryProducts.stream()
                     .filter(product -> matchesAllModelCodes(product, modelCodeTerms))
                     .filter(product -> countMatchedTerms(product, requiredTerms) >= minRequiredMatches)
                     .toList();
 
-            // If strict threshold yielded nothing (e.g., query had extra model numbers like "1500"),
-            // relax slightly while still requiring all alphanumeric model codes (e.g. y28s, t2x).
             if (relevantProducts.isEmpty() && !nonAccessoryProducts.isEmpty() && requiredTerms.size() >= 3) {
                 relevantProducts = nonAccessoryProducts.stream()
                         .filter(product -> matchesAllModelCodes(product, modelCodeTerms))
                         .filter(product -> countMatchedTerms(product, requiredTerms) >= 2)
+                        .toList();
+            }
+
+            if (relevantProducts.isEmpty() && !nonAccessoryProducts.isEmpty()) {
+                relevantProducts = nonAccessoryProducts.stream()
+                        .filter(product -> countMatchedTerms(product, requiredTerms) >= 1)
                         .toList();
             }
 
@@ -193,7 +184,6 @@ public class SearchRelevanceService {
                     )
             );
         }
-
         return filteredResults;
     }
 
@@ -213,7 +203,6 @@ public class SearchRelevanceService {
         if (!hasLetters || !hasDigits) {
             return false;
         }
-        // Exclude generic network/unit/resolution tags like 4g, 5g, 128gb, 8gb, 1000ml, 3mp, 4k.
         return !term.matches("\\d+(?:g|gb|tb|mb|ml|l|kg|mah|w|hz|mp|k|px|fps|rpm|va|ah|cm|mm|ft|in)");
     }
 
@@ -247,6 +236,10 @@ public class SearchRelevanceService {
                 ? ""
                 : product.productUrl().toLowerCase(Locale.ROOT);
 
+        if (merchant.contains("buyhatke") || domain.contains("buyhatke") || urlLower.contains("buyhatke")) {
+            return false;
+        }
+
         for (String proxyDomain : CROSS_BORDER_PROXY_DOMAINS) {
             if (merchant.contains(proxyDomain) || domain.endsWith(proxyDomain)) {
                 return false;
@@ -267,6 +260,11 @@ public class SearchRelevanceService {
             }
             for (String signal : UNWANTED_LISTING_SIGNALS) {
                 if (titleLower.contains(signal) || descLower.contains(signal) || urlLower.contains(signal)) {
+                    return false;
+                }
+            }
+            for (String titleSignal : TITLE_ONLY_UNWANTED_SIGNALS) {
+                if (titleLower.contains(titleSignal)) {
                     return false;
                 }
             }
@@ -325,12 +323,9 @@ public class SearchRelevanceService {
             }
         }
 
-        // Fuzzy typo tolerance for words >= 4 chars (e.g. "inspiration" -> "inspiron", "samsng" -> "samsung").
         if (term.length() >= 4 && !isAlphanumericCode) {
             for (String token : titleTokens) {
-                if (token.length() >= 4
-                        && token.charAt(0) == term.charAt(0)
-                        && similarity(term, token) >= 0.70) {
+                if (token.length() >= 4 && token.charAt(0) == term.charAt(0) && similarity(term, token) >= 0.70) {
                     return true;
                 }
             }
@@ -359,10 +354,7 @@ public class SearchRelevanceService {
             curr[0] = i;
             for (int j = 1; j <= b.length(); j++) {
                 int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
-                curr[j] = Math.min(
-                        Math.min(curr[j - 1] + 1, prev[j] + 1),
-                        prev[j - 1] + cost
-                );
+                curr[j] = Math.min(Math.min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
             }
             int[] temp = prev;
             prev = curr;
@@ -373,7 +365,6 @@ public class SearchRelevanceService {
     }
 
     private List<String> tokenize(String value) {
-
         if (!hasText(value)) {
             return List.of();
         }
@@ -387,15 +378,11 @@ public class SearchRelevanceService {
     }
 
     private String normalize(String value) {
-
         if (value == null) {
             return "";
         }
 
-        String cleaned = Normalizer.normalize(
-                        value.toLowerCase(Locale.ROOT),
-                        Normalizer.Form.NFD
-                )
+        String cleaned = Normalizer.normalize(value.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
                 .replaceAll("\\p{M}", "")
                 .replaceAll("[^a-z0-9\\s]", " ")
                 .replaceAll("\\s+", " ")

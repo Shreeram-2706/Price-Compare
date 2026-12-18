@@ -5,10 +5,7 @@ public class ProviderIntegrationException extends RuntimeException {
         super(message);
     }
 
-    public ProviderIntegrationException(
-            String message,
-            Throwable cause) {
-
+    public ProviderIntegrationException(String message, Throwable cause) {
         super(message, cause);
     }
 }

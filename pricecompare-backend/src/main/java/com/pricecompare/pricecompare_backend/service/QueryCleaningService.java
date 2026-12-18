@@ -6,13 +6,8 @@ import java.text.Normalizer;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-/**
- * Cleans unclear, noisy, misspelled, or poorly spaced user product queries
- * before sending them to external shopping providers and relevance filtering.
- */
 @Service
 public class QueryCleaningService {
-
     private static final Pattern STRAY_PUNCTUATION = Pattern.compile("[!@#$%^*_=~`|<>\"';:?\\\\\\[\\]{}]+");
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
     private static final Pattern JOINED_PRO_MAX = Pattern.compile("(?i)\\bpro\\s*max\\b");
@@ -51,7 +46,6 @@ public class QueryCleaningService {
         if (cleaned.equalsIgnoreCase("iphone")) {
             return "iPhone";
         }
-
         return cleaned;
     }
 }

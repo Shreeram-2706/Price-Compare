@@ -36,7 +36,6 @@ import java.util.Optional;
 
 @Service
 public class SearchResultPersistenceService {
-
     private static final Logger log = LoggerFactory.getLogger(SearchResultPersistenceService.class);
 
     private final ProductRepository productRepository;
@@ -63,101 +62,66 @@ public class SearchResultPersistenceService {
     }
 
     @Transactional
-    public List<ProductOfferResponse> persistResults(
-            Long searchId,
-            List<ProviderSearchResult> providerResults
-    ) {
+    public List<ProductOfferResponse> persistResults(Long searchId, List<ProviderSearchResult> providerResults) {
+        SearchExecution execution = searchRepository.findById(searchId).orElseThrow(() -> new IllegalArgumentException("Search execution not found: " + searchId));
 
-        SearchExecution execution = searchRepository.findById(searchId)
-                .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "Search execution not found: " + searchId
-                        )
-                );
-
-        List<ProviderProduct> combinedProducts =
-                collectUniqueProducts(providerResults);
+        List<ProviderProduct> combinedProducts = collectUniqueProducts(providerResults);
 
         Map<Long, ProductOfferResponse> persistedResponses = new LinkedHashMap<>();
         List<ProductOfferResponse> unpersistedResponses = new ArrayList<>();
 
         for (ProviderProduct providerProduct : combinedProducts) {
-
             if (!isRenderableProduct(providerProduct)) {
                 continue;
             }
 
             Instant verifiedAt = Instant.now();
-
-            // Quote-based B2B/vendor listings (valid direct URL, no public price) are returned
-            // cleanly as unpersisted quote offers without violating ProductOffer.price NOT NULL.
             if (!hasPositivePrice(providerProduct)) {
-                unpersistedResponses.add(
-                        toUnpersistedResponse(providerProduct, verifiedAt)
-                );
+                unpersistedResponses.add(toUnpersistedResponse(providerProduct, verifiedAt));
                 continue;
             }
 
-            // Resolve retailer using the dedicated retailer resolver.
             Retailer retailer = retailerResolverService.resolve(providerProduct);
-
             if (retailer == null) {
-                unpersistedResponses.add(
-                        toUnpersistedResponse(providerProduct, verifiedAt)
-                );
+                unpersistedResponses.add(toUnpersistedResponse(providerProduct, verifiedAt));
                 continue;
             }
 
             Product product = resolveProduct(providerProduct);
+            String providerName = safeText(providerProduct.providerName(), "UNKNOWN", 50);
 
-            String providerName = safeText(
-                    providerProduct.providerName(),
-                    "UNKNOWN",
-                    50
-            );
+            String retailerProductId = buildRetailerProductId(providerProduct);
 
-            String retailerProductId =
-                    buildRetailerProductId(providerProduct);
+            OfferAvailability availability = resolveAvailability(providerProduct.availability());
 
-            OfferAvailability availability =
-                    resolveAvailability(providerProduct.availability());
-
-            Optional<ProductOffer> existingOffer =
-                    offerRepository.findByRetailerIdAndRetailerProductId(
-                            retailer.getId(),
-                            retailerProductId
-                    );
+            Optional<ProductOffer> existingOffer = offerRepository.findByRetailerIdAndRetailerProductId(retailer.getId(), retailerProductId);
 
             ProductOffer offer;
             boolean shouldCreateSnapshot;
 
             if (existingOffer.isPresent()) {
-
                 offer = existingOffer.get();
-
-                shouldCreateSnapshot =
-                        offer.getPrice() == null
-                                || offer.getPrice().compareTo(
-                                providerProduct.price()
-                        ) != 0;
+                shouldCreateSnapshot = offer.getPrice() == null || offer.getPrice().compareTo(providerProduct.price()) != 0;
 
                 offer.setProduct(product);
                 offer.setRetailer(retailer);
                 offer.setPrice(providerProduct.price());
                 offer.setMrp(providerProduct.originalPrice());
-                offer.setCurrency(
-                        normalizeCurrency(providerProduct.currency())
-                );
+                offer.setCurrency(normalizeCurrency(providerProduct.currency()));
+
                 String resolvedDirectUrl = ProviderUrlUtils.resolveDirectVendorUrl(providerProduct.productUrl());
                 if (resolvedDirectUrl != null) {
                     offer.setProductUrl(limit(resolvedDirectUrl, 500));
                 }
+
                 String candidateImage = ProviderUrlUtils.isUsableImageUrl(providerProduct.imageUrl())
                         ? providerProduct.imageUrl()
                         : null;
+
                 String productFallbackImage = ProviderUrlUtils.isUsableImageUrl(product.getImageUrl())
                         ? product.getImageUrl()
                         : null;
+
                 String resolvedImage = candidateImage != null ? candidateImage : productFallbackImage;
                 if (resolvedImage != null) {
                     offer.setImageUrl(limit(resolvedImage, 1000));
@@ -168,6 +132,7 @@ public class SearchResultPersistenceService {
                 offer.setDeliveryInfo(
                         limit(providerProduct.deliveryInformation(), 255)
                 );
+
                 String sanitizedStockNote = SupplierProcurementUtils.sanitizeStockNote(providerProduct.stockNote());
                 if (hasText(sanitizedStockNote)) {
                     offer.setStockNote(limit(sanitizedStockNote, 120));
@@ -175,17 +140,13 @@ public class SearchResultPersistenceService {
                     offer.setStockNote(null);
                 }
 
-                // Preserve known availability if the new result is UNKNOWN.
                 if (availability != OfferAvailability.UNKNOWN) {
                     offer.setAvailability(availability);
                 }
-
                 offer.setLastVerifiedAt(verifiedAt);
 
             } else {
-
                 offer = new ProductOffer();
-
                 offer.setProduct(product);
                 offer.setRetailer(retailer);
                 offer.setRetailerProductId(retailerProductId);
@@ -194,16 +155,20 @@ public class SearchResultPersistenceService {
                 offer.setCurrency(
                         normalizeCurrency(providerProduct.currency())
                 );
+
                 String resolvedDirectUrl = ProviderUrlUtils.resolveDirectVendorUrl(providerProduct.productUrl());
                 if (resolvedDirectUrl != null) {
                     offer.setProductUrl(limit(resolvedDirectUrl, 500));
                 }
+
                 String candidateImage = ProviderUrlUtils.isUsableImageUrl(providerProduct.imageUrl())
                         ? providerProduct.imageUrl()
                         : null;
+
                 String productFallbackImage = ProviderUrlUtils.isUsableImageUrl(product.getImageUrl())
                         ? product.getImageUrl()
                         : null;
+
                 String resolvedImage = candidateImage != null ? candidateImage : productFallbackImage;
                 if (resolvedImage != null) {
                     offer.setImageUrl(limit(resolvedImage, 1000));
@@ -224,16 +189,12 @@ public class SearchResultPersistenceService {
             offer = offerRepository.save(offer);
 
             if (shouldCreateSnapshot) {
-
                 PriceSnapshot snapshot = new PriceSnapshot();
-
                 snapshot.setOffer(offer);
                 snapshot.setPrice(offer.getPrice());
                 snapshot.setCurrency(offer.getCurrency());
-
                 snapshotRepository.save(snapshot);
             }
-
             persistedResponses.put(offer.getId(), toResponse(offer));
         }
 
@@ -249,49 +210,34 @@ public class SearchResultPersistenceService {
         );
 
         updateSearchStatus(execution, providerResults, responses.size());
-
         return responses;
     }
 
-    private List<ProviderProduct> collectUniqueProducts(
-            List<ProviderSearchResult> providerResults
-    ) {
+    private List<ProviderProduct> collectUniqueProducts(List<ProviderSearchResult> providerResults) {
 
-        Map<String, ProviderProduct> uniqueProducts =
-                new LinkedHashMap<>();
+        Map<String, ProviderProduct> uniqueProducts = new LinkedHashMap<>();
 
         if (providerResults == null) {
             return new ArrayList<>();
         }
 
         for (ProviderSearchResult result : providerResults) {
-
-            if (result == null
-                    || !result.successful()
-                    || result.products() == null) {
+            if (result == null || !result.successful() || result.products() == null) {
                 continue;
             }
 
             for (ProviderProduct product : result.products()) {
-
                 if (!isRenderableProduct(product)) {
                     continue;
                 }
 
-                String priceKey = hasPositivePrice(product)
-                        ? product.price().stripTrailingZeros().toPlainString()
-                        : "QUOTE";
-
+                String priceKey = hasPositivePrice(product) ? product.price().stripTrailingZeros().toPlainString() : "QUOTE";
                 String key = normalize(product.productTitle())
                         + "|" + normalize(product.merchantName())
                         + "|" + priceKey
                         + "|" + normalize(product.currency());
 
-                uniqueProducts.merge(
-                        key,
-                        product,
-                        (existing, candidate) -> {
-
+                uniqueProducts.merge(key, product, (existing, candidate) -> {
                             boolean existingDirect = isDirectUrl(existing.productUrl());
                             boolean candidateDirect = isDirectUrl(candidate.productUrl());
                             if (!existingDirect && candidateDirect) {
@@ -301,13 +247,8 @@ public class SearchResultPersistenceService {
                                 return existing;
                             }
 
-                            boolean existingKnown =
-                                    resolveAvailability(existing.availability())
-                                            != OfferAvailability.UNKNOWN;
-
-                            boolean candidateKnown =
-                                    resolveAvailability(candidate.availability())
-                                            != OfferAvailability.UNKNOWN;
+                            boolean existingKnown = resolveAvailability(existing.availability()) != OfferAvailability.UNKNOWN;
+                            boolean candidateKnown = resolveAvailability(candidate.availability()) != OfferAvailability.UNKNOWN;
 
                             if (!existingKnown && candidateKnown) {
                                 return candidate;
@@ -364,14 +305,14 @@ public class SearchResultPersistenceService {
                 updated = true;
             }
 
-            if (!hasText(product.getSpecifications())
-                    && providerProduct.specifications() != null
-                    && !providerProduct.specifications().isEmpty()) {
-
-                product.setSpecifications(
-                        limit(encodeSpecifications(providerProduct.specifications()), 2000)
-                );
-                updated = true;
+            if (providerProduct.specifications() != null && !providerProduct.specifications().isEmpty()) {
+                Map<String, String> existingSpecs = decodeSpecifications(product.getSpecifications());
+                Map<String, String> mergedSpecs = new LinkedHashMap<>(existingSpecs);
+                providerProduct.specifications().forEach(mergedSpecs::putIfAbsent);
+                if (!mergedSpecs.equals(existingSpecs)) {
+                    product.setSpecifications(limit(encodeSpecifications(mergedSpecs), 2000));
+                    updated = true;
+                }
             }
 
             return updated ? productRepository.save(product) : product;
@@ -402,21 +343,24 @@ public class SearchResultPersistenceService {
          * arrive through different shopping providers.
          *
          * Price is excluded so price changes update the same offer.
-         * Multi-seller B2B supplier directories distinguish individual seller listings by URL path.
+         * Distinct seller/product URLs on marketplaces (IndiaMART, Amazon, etc.)
+         * are distinguished by URL path so multiple suppliers at different prices are preserved.
          */
         String normalizedTitle = normalize(product.productTitle());
-        if (SupplierProcurementUtils.isWholesaleSupplier(
+        boolean wholesale = SupplierProcurementUtils.isWholesaleSupplier(
                 product.merchantName(),
                 product.productUrl(),
                 product.productTitle(),
                 product.description(),
                 product.stockNote()
-        ) && hasText(product.productUrl())) {
+        );
+        if (hasText(product.productUrl())) {
             try {
                 java.net.URI uri = java.net.URI.create(product.productUrl().trim());
                 String path = uri.getPath();
                 if (hasText(path) && !path.equals("/")) {
-                    return "supplier:" + sha256(normalizedTitle + "|" + path.toLowerCase(Locale.ROOT));
+                    String prefix = wholesale ? "supplier:" : "offer:";
+                    return prefix + sha256(normalizedTitle + "|" + path.toLowerCase(Locale.ROOT));
                 }
             } catch (IllegalArgumentException ignored) {
                 // Fall back to normalized title key

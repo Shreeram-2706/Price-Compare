@@ -9,22 +9,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
-public interface ProductOfferRepository
-        extends JpaRepository<ProductOffer, Long> {
-
+public interface ProductOfferRepository extends JpaRepository<ProductOffer, Long> {
     List<ProductOffer> findByProductId(Long productId);
-
     List<ProductOffer> findByRetailerId(Long retailerId);
-
-    Optional<ProductOffer> findByRetailerIdAndRetailerProductId(
-            Long retailerId,
-            String retailerProductId
-    );
-
+    Optional<ProductOffer> findByRetailerIdAndRetailerProductId(Long retailerId, String retailerProductId);
     List<ProductOffer> findByProductIdOrderByPriceAsc(Long productId);
-
-    List<ProductOffer> findByLastVerifiedAtIsNullOrLastVerifiedAtBeforeOrderByLastVerifiedAtAsc(
-            Instant cutoff,
-            Pageable pageable
-    );
+    List<ProductOffer> findByLastVerifiedAtIsNullOrLastVerifiedAtBeforeOrderByLastVerifiedAtAsc(Instant cutoff, Pageable pageable);
 }

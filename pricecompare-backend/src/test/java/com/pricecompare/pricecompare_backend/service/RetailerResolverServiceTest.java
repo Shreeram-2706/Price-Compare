@@ -172,7 +172,7 @@ class RetailerResolverServiceTest {
                 productUrl,
                 "https://example.com/img.jpg",
                 "Free delivery",
-                "SERPAPI",
+                "DISCOVERY",
                 OfferAvailability.UNKNOWN
         );
     }

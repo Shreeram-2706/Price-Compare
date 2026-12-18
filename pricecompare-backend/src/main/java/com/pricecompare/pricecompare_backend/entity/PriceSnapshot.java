@@ -15,6 +15,7 @@ import java.time.Instant;
                 @Index(name = "idx_snapshot_recorded", columnList = "recorded_at")
         }
 )
+
 @Getter
 @Setter
 @NoArgsConstructor
